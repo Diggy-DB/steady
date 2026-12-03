@@ -261,7 +261,10 @@ def test_running_out_of_rounds_still_lists_the_suggestions_made(logged, monkeypa
 
 
 @pytest.mark.parametrize("asked,extra", [
-    ("Plan my week.", []),
+    ("What do I have tomorrow?", []),
+    ("Plan my week.", ["plan_sessions", "plan_work"]),
+    ("I want to go to the gym 3 times this week.", ["plan_sessions", "plan_work"]),
+    ("I need 4 hours to review before my final.", ["plan_sessions", "plan_work"]),
     ("Can you add a task for reading my novel?", ["propose_new_task"]),
     ("Cancel movie night.", ["propose_delete"]),
     ("Add to my journal: good day.", ["get_journal", "propose_journal_entry"]),
@@ -275,5 +278,5 @@ def test_only_the_tools_a_request_needs_are_offered(asked, extra):
 
 def test_the_model_sees_only_those_tools(logged):
     client = FakeClient([reply("Sure.")])
-    run_agent(client, "fake", context(), "Plan my week.", verbose=False)
+    run_agent(client, "fake", context(), "What do I have tomorrow?", verbose=False)
     assert len(client.requests[0]["tools"]) == 4

@@ -33,3 +33,10 @@
   .chat-fab { width: 62px; height: 62px; right: 16px; bottom: 16px; }
   .chat-panel { inset: 0; width: 100%; max-width: none; height: 100%; border-radius: 0; border-width: 0; box-shadow: none; z-index: 70; }
 }
+
+/* Voice messages: recording */
+.chat-composer .recording-note { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+  font-family: var(--mono); font-weight: 800; font-size: 14px; }
+.rec-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--red); flex: none; animation: blink 1s steps(2) infinite; }
+.mic-btn.recording { background: var(--red); color: var(--now-ink); }
+@media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }

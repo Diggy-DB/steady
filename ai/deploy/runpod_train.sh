@@ -7,6 +7,8 @@
 #      (scripts/merge_lora.py) at /workspace/steady-ft
 #   4. the same evals on the FINE-TUNED model
 #   5. compare, and pack the results (not the 9 GB model) into /workspace/steady-results.tar.gz
+#   6. pack the fine-tuned model for Ollama on the Mac (8-bit, with Qwen3.5's vision part for syllabus photos) into
+#      /workspace/steady-planner-ollama.tar, about 5 GB: unpack it into the Mac's Ollama models folder
 #
 # On the Mac: bash ai/deploy/make_pod_bundle.sh, then upload ~/Downloads/steady-pod.tar.gz to /workspace in
 # Jupyter. In a Jupyter terminal:
@@ -21,6 +23,8 @@
 # Settings (environment variables, defaults in brackets): TASKS [400] MINUTES [60] SAMPLES [4] WORKERS [16]
 # START [1000] EVAL_RUNS [3] EVAL_WORKERS [8] SYLLABUS_RUNS [1] TRAIN_ARGS [""], e.g. TRAIN_ARGS="--epochs 3".
 # Round 2 (Nov 14): START=5000 TRAIN_ARGS="--easy-keep 0.5", with round 1's examples in the bundle's prior-data/.
+# Round 3 (Dec 3, new tools plan_sessions / plan_work): TASKS=800 MINUTES=90 START=9000 TRAIN_ARGS="--easy-keep 0.5"
+# and NO prior-data (rounds 1-2 were collected with the old tools). PACK_OLLAMA [1]: 0 skips step 6.
 set -euo pipefail
 
 TASKS="${TASKS:-400}"            # at most this many practice tasks...
@@ -32,6 +36,7 @@ EVAL_RUNS="${EVAL_RUNS:-3}"      # runs per eval case, for each model
 EVAL_WORKERS="${EVAL_WORKERS:-8}"
 SYLLABUS_RUNS="${SYLLABUS_RUNS:-1}"
 TRAIN_ARGS="${TRAIN_ARGS:-}"
+PACK_OLLAMA="${PACK_OLLAMA:-1}"
 
 W=/workspace
 AI="$W/steady/ai"
@@ -127,7 +132,7 @@ wait_evals() {  # $1: the label
 }
 
 # --- 1. Install -----------------------------------------------------------------------------------
-log "1/5 Installing (5-10 minutes the first time). GPU: $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader)"
+log "1/6 Installing (5-10 minutes the first time). GPU: $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader)"
 command -v uv > /dev/null || pip install -q uv || fail "installing uv"
 if [ ! -x "$VENV/bin/vllm" ]; then
   # Its own environment: a plain `pip install vllm` fails on RunPod's Ubuntu 24.04 PyTorch image.
@@ -151,7 +156,7 @@ EOF
 
 # --- 2. The original model: evals, and collecting training examples at the same time ---------------
 if [ ! -f "$OUT/collect.done" ] || [ ! -f "$OUT/eval-base.done" ]; then
-  log "2/5 Original model: evals ($EVAL_RUNS runs per case) while collecting examples (up to $TASKS tasks x $SAMPLES tries, at most $MINUTES min)"
+  log "2/6 Original model: evals ($EVAL_RUNS runs per case) while collecting examples (up to $TASKS tasks x $SAMPLES tries, at most $MINUTES min)"
   start_model "$BASE"
   [ -f "$OUT/eval-base.done" ] || evals "$BASE" base "$EVAL_WORKERS"  # shares the GPU with collecting
   if [ ! -f "$OUT/collect.done" ]; then
@@ -166,12 +171,12 @@ if [ ! -f "$OUT/collect.done" ] || [ ! -f "$OUT/eval-base.done" ]; then
     wait_evals base
   fi
 else
-  log "2/5 Already done"
+  log "2/6 Already done"
 fi
 
 # --- 3. Fine-tune and merge -------------------------------------------------------------------------
 if [ ! -f "$MERGED/steady_merge.json" ]; then
-  log "3/5 Fine-tuning with LoRA (about 20-40 minutes), then merging"
+  log "3/6 Fine-tuning with LoRA (about 20-40 minutes), then merging"
   free_gpu
   if [ ! -f "$OUT/lora/adapter_config.json" ]; then
     # shellcheck disable=SC2086  # TRAIN_ARGS is meant to split into separate arguments
@@ -184,22 +189,22 @@ if [ ! -f "$MERGED/steady_merge.json" ]; then
   uv run --frozen --with "$TORCH" scripts/merge_lora.py --base "$BASE" --adapter "$OUT/lora" --out "$MERGED" \
     2>&1 | tee "$OUT/merge.txt" || fail "merging ($OUT/merge.txt)"
 else
-  log "3/5 Already fine-tuned and merged"
+  log "3/6 Already fine-tuned and merged"
 fi
 
 # --- 4. The fine-tuned model: the same evals --------------------------------------------------------
 if [ ! -f "$OUT/eval-finetuned.done" ]; then
-  log "4/5 Fine-tuned model: the same evals (about 25-40 minutes)"
+  log "4/6 Fine-tuned model: the same evals (about 25-40 minutes)"
   start_model "$MERGED"
   evals "$MERGED" finetuned $((EVAL_WORKERS * 2))  # alone on the GPU: faster, same pass rates
   wait_evals finetuned
 else
-  log "4/5 Already evaluated"
+  log "4/6 Already evaluated"
 fi
 free_gpu
 
 # --- 5. Compare -----------------------------------------------------------------------------------
-log "5/5 Results"
+log "5/6 Results"
 {
   echo "=== Eval suite: original vs fine-tuned (a case counts as right if it passed most runs) ==="
   uv run --frozen scripts/compare_evals.py "$OUT/evals-base.jsonl" "$OUT/evals-finetuned.jsonl"
@@ -215,8 +220,73 @@ log "5/5 Results"
   cat "$OUT/merge.txt" 2> /dev/null | tail -1
 } 2>&1 | tee "$OUT/summary.txt"
 tar czf "$W/steady-results.tar.gz" -C "$W" results
+
+# --- 6. The fine-tuned model for Ollama on the Mac --------------------------------------------------
+# The same recipe as on the Mac (Nov 17): Ollama imports the merged model's text part at 8 bits, and Qwen3.5's
+# vision part (for syllabus photos) comes from Ollama's own copy of Qwen3.5-4B. Packed as Ollama keeps models
+# (manifests/ and blobs/), so on the Mac it's only unpacked into the models folder.
+ollama_up() {  # start Ollama's server in the background (on start it deletes blobs no model uses)
+  OLLAMA_HOST=127.0.0.1:11434 nohup ollama serve >> "$OUT/ollama-serve.log" 2>&1 < /dev/null &
+  OLLAMA_PID=$!
+  for _ in $(seq 60); do curl -sf 127.0.0.1:11434/api/version > /dev/null && return; sleep 1; done
+  fail "starting Ollama ($OUT/ollama-serve.log)"
+}
+free_gb() { df --output=avail -BG "$W" | tail -1 | tr -dc 0-9; }
+if [ "$PACK_OLLAMA" = 1 ] && [ ! -f "$W/steady-planner-ollama.tar" ]; then
+  log "6/6 Packing the fine-tuned model for Ollama on the Mac (about 10 minutes)"
+  # Importing needs ~20 GB at once (a copy of the model, a 16-bit and an 8-bit version). The training and the evals
+  # are done, so the downloaded original model and the package cache can go.
+  rm -rf "$HF_HOME/hub/models--Qwen--Qwen3.5-4B"
+  uv cache prune -q 2> /dev/null || true
+  echo "Free disk: $(free_gb) GB"
+fi
+if [ "$PACK_OLLAMA" = 1 ] && [ ! -f "$W/steady-planner-ollama.tar" ] && [ "$(free_gb)" -lt 25 ]; then
+  echo "Skipping the Ollama pack: only $(free_gb) GB free, about 25 GB needed. The results are packed already;"
+  echo "free some space (or use a bigger disk) and run the same command again to pack the model."
+elif [ "$PACK_OLLAMA" = 1 ] && [ ! -f "$W/steady-planner-ollama.tar" ]; then
+  if ! command -v ollama > /dev/null; then
+    command -v zstd > /dev/null || { apt-get update -qq && apt-get install -y -qq zstd; } > /dev/null 2>&1 || true
+    curl -fsSL https://ollama.com/install.sh | sh > "$OUT/ollama-install.txt" 2>&1 || fail "installing Ollama ($OUT/ollama-install.txt)"
+  fi
+  export OLLAMA_MODELS="$W/ollama"
+  ollama_up
+  ollama pull qwen3.5:4b > "$OUT/ollama-pull.txt" 2>&1 || fail "downloading Qwen3.5 for its vision part ($OUT/ollama-pull.txt)"
+  printf 'FROM %s\nRENDERER qwen3.5\nPARSER qwen3.5\n' "$MERGED" > "$OUT/Modelfile.text"
+  ollama create steady-planner-text -f "$OUT/Modelfile.text" --quantize q8_0 > "$OUT/ollama-create.txt" 2>&1 \
+    || fail "importing the fine-tuned model into Ollama ($OUT/ollama-create.txt)"
+  kill "$OLLAMA_PID" 2> /dev/null || true; wait "$OLLAMA_PID" 2> /dev/null || true
+  ollama_up  # a restart deletes the import's leftovers (the copied model and the 16-bit version), ~17 GB
+  echo "Free disk after the import: $(free_gb) GB"
+  layer() {  # $1: model folder under manifests/registry.ollama.ai/library, $2: tag, $3: layer kind -> its blob path
+    "$VENV/bin/python" -c "import json,sys; m=json.load(open(sys.argv[1])); print(sys.argv[3] + '/blobs/' + [l['digest'] for l in m['layers'] if l['mediaType'].endswith(sys.argv[2])][0].replace(':', '-'))" \
+      "$OLLAMA_MODELS/manifests/registry.ollama.ai/library/$1/$2" "$3" "$OLLAMA_MODELS"
+  }
+  {
+    echo "FROM $(layer steady-planner-text latest .model)"
+    echo "FROM $(layer qwen3.5 4b .projector)"
+    printf 'RENDERER qwen3.5\nPARSER qwen3.5\nPARAMETER presence_penalty 1.5\nPARAMETER temperature 1\n'
+    printf 'PARAMETER top_k 20\nPARAMETER top_p 0.95\n'
+  } > "$OUT/Modelfile.steady"
+  ollama create steady-planner -f "$OUT/Modelfile.steady" >> "$OUT/ollama-create.txt" 2>&1 \
+    || fail "adding the vision part ($OUT/ollama-create.txt)"
+  # Only steady-planner's manifest and the blobs it uses.
+  "$VENV/bin/python" - "$OLLAMA_MODELS" > "$OUT/ollama-files.txt" << 'PY'
+import json, sys
+root = sys.argv[1]
+manifest = "manifests/registry.ollama.ai/library/steady-planner/latest"
+m = json.load(open(f"{root}/{manifest}"))
+print(manifest)
+for layer in [m["config"], *m["layers"]]:
+    print("blobs/" + layer["digest"].replace(":", "-"))
+PY
+  tar cf "$W/steady-planner-ollama.tar" -C "$OLLAMA_MODELS" -T "$OUT/ollama-files.txt" || fail "packing the Ollama model"
+  kill "$OLLAMA_PID" 2> /dev/null || true
+  echo "Packed $W/steady-planner-ollama.tar ($(du -h "$W/steady-planner-ollama.tar" | cut -f1))"
+fi
+
 echo
 echo "Done. Download /workspace/steady-results.tar.gz: in Jupyter's file list, right-click it > Download."
+[ -f "$W/steady-planner-ollama.tar" ] && echo "For the Mac, also download /workspace/steady-planner-ollama.tar (about 5 GB)."
 echo "The fine-tuned model is in $MERGED. To try it in the website on this pod:"
 echo "  touch $W/keep-running && MODEL=$MERGED RESTART_MODEL=1 bash $AI/deploy/runpod_app.sh"
 stop_pod_later

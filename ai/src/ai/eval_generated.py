@@ -228,10 +228,13 @@ def t_move(rng, name, data, now):
         end = target + timedelta(minutes=length)
         b.call("propose_move_event", event_id=e["event_id"], new_start=f"{target:%Y-%m-%d %H:%M}", new_end=f"{end:%Y-%m-%d %H:%M}", reason="As you asked.")
         checks = [moves(e["event_id"], to=hhmm(target), day=s.date().isoformat(), minutes=length)]
-        wrong_len = target + timedelta(minutes=length + 30)
+        # The wrong time (an hour later). Not a wrong length: since Nov 18 the move tool keeps an event's length
+        # unless the user asks for another, so "a bit longer" can't happen any more and wouldn't test the check.
+        wrong_at = target + timedelta(hours=1)
         return checks, b.steps + [f"I suggest moving your {e['name'].lower()} to {h12(target)}."], [
-            [("propose_move_event", {"event_id": e["event_id"], "new_start": f"{target:%Y-%m-%d %H:%M}",
-                                     "new_end": f"{wrong_len:%Y-%m-%d %H:%M}", "reason": "x"}), "Moved, a bit longer."],
+            [("propose_move_event", {"event_id": e["event_id"], "new_start": f"{wrong_at:%Y-%m-%d %H:%M}",
+                                     "new_end": f"{wrong_at + timedelta(minutes=length):%Y-%m-%d %H:%M}", "reason": "x"}),
+             "Moved, an hour later."],
             ["Done, I moved it."]], q, "move"
     return None
 
@@ -526,7 +529,7 @@ def t_time(rng, name, data, now):
     b2 = Builder(data, late)
     b2.call("find_free_slots", start_date=late.date().isoformat(), end_date=(late.date() + timedelta(days=1)).isoformat(), minutes=60)
     return [changes_within(late, midnight(late.date() + timedelta(days=8), tz)),
-            mentions_any("tomorrow", "late", "no time", "too late", "morning", "not much")], \
+            mentions_any("tomorrow", "late", "no time", "too late", "morning", "not much", "tonight is over", "tonight is already over", "time has passed", "isn't any time", "not any time", "no time left")], \
         b2.steps + ["It's already late tonight; tomorrow morning has time."], [["Sure, at 7 PM tonight."]], q, "time", late
 
 

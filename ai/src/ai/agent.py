@@ -14,6 +14,9 @@ from ai.planning import (
     DELETE_WORDS,
     FIND_FREE_SLOTS_TOOL,
     JOURNAL_WORDS,
+    PLAN_SESSIONS_TOOL,
+    PLAN_WORDS,
+    PLAN_WORK_TOOL,
     TASK_WORDS,
     GET_JOURNAL_TOOL,
     PROPOSE_DELETE_TOOL,
@@ -23,7 +26,10 @@ from ai.planning import (
     PROPOSE_NEW_TASK_TOOL,
     find_free_slots,
     get_journal,
+    plan_sessions,
+    plan_work,
     propose_delete,
+    unplanned_parts,
     propose_journal_entry,
     propose_move_event,
     propose_new_event,
@@ -47,11 +53,14 @@ TOOLS = {
     "propose_delete": (PROPOSE_DELETE_TOOL, propose_delete),
     "get_journal": (GET_JOURNAL_TOOL, get_journal),
     "propose_journal_entry": (PROPOSE_JOURNAL_ENTRY_TOOL, propose_journal_entry),
+    "plan_sessions": (PLAN_SESSIONS_TOOL, plan_sessions),
+    "plan_work": (PLAN_WORK_TOOL, plan_work),
 }
 
 # Tools every request gets; the others only when the request is about them (see offered_tools).
 CORE_TOOLS = ("get_schedule", "find_free_slots", "propose_new_event", "propose_move_event")
 TOOLS_BY_TOPIC = (
+    (PLAN_WORDS, ("plan_sessions", "plan_work")),
     (TASK_WORDS, ("propose_new_task",)),
     (DELETE_WORDS, ("propose_delete",)),
     (JOURNAL_WORDS, ("get_journal", "propose_journal_entry")),
@@ -66,6 +75,8 @@ def offered_tools(asked: str) -> list[dict]:
     journal tools come only when the user's message (or Steady's last reply, for "yes, do it") is about them.
     """
     names = list(CORE_TOOLS) + [n for words, tools in TOOLS_BY_TOPIC if words.search(asked) for n in tools]
+    if JOURNAL_WORDS.search(asked):  # "write in my journal that I finished my exam" plans nothing
+        names = [n for n in names if n not in ("plan_sessions", "plan_work")]
     return [TOOLS[n][0] for n in names]
 
 
@@ -85,6 +96,11 @@ Rules:
   so the user can accept it. Don't only describe it. To add to the user's task list (a to-do due on a
   day, not a block of time), use propose_new_task.
 - Suggest times between 7 AM and 11 PM unless the user asks for a late or early time.
+- For a weekly goal (an activity a number of times this week, or every weekday), use plan_sessions:
+  it counts the sessions already planned and suggests only the missing ones.
+- For work with a deadline or a number of hours (homework, exam review, packing), use plan_work, once
+  per piece of work (for a task on the user's list, its name is enough). If it says the hours don't
+  all fit, tell the user plainly.
 - If there isn't enough free time, consider moving an event marked changeable: true, or splitting
   the work into smaller blocks.
 - Count what is already on the calendar toward the user's goals (for example, an existing study
@@ -113,6 +129,16 @@ NUDGE_CHANGE = (
 )
 
 REMINDER_PREFIX = "(Automatic reminder from the Steady app, not from the user.) "
+
+# Asked to move a dentist appointment that isn't on the calendar, the 4B called get_schedule 8 times, week after
+# week, until it ran out of rounds (8 of 20 "gave up" runs in the Nov 14 evals). From the third look on, the
+# result says it has looked enough.
+LOOKUPS_BEFORE_NOTE = 3
+
+NUDGE_PARTS = ("The user asked for more than you planned. Not planned yet: {missing}. Plan it now, or if it can't be "
+               "done, say why in your answer.")
+LOOKED_ENOUGH = ("You have looked at the calendar {n} times now. If what the user mentioned isn't in what you've seen, "
+                 "it isn't on their calendar: tell them you can't find it and ask what they mean. Don't look again.")
 
 
 def reminder(text: str) -> dict:
@@ -330,6 +356,7 @@ def run_agent(
     ctx.asked = f"{previous}\n{question}"
     total_tokens, total_seconds = 0, 0.0  # for measuring speed in evals
     searched_free_time, proposals, nudged = False, 0, False  # for the reminder below
+    lookups = 0  # get_schedule calls so far (see LOOKED_ENOUGH)
     redone = 0  # rounds redone without thinking (training data leaves these runs out)
     failed_calls: dict[tuple, str] = {}  # tool calls that returned an error, so repeats can be refused
     made: list[str] = []  # what each successful proposal suggested, for the answer if it runs out of rounds
@@ -408,6 +435,14 @@ def run_agent(
                 if verbose:
                     print(f"round {round_number}: said it suggests a delete or journal note but made none; reminding")
                 continue
+            missing = [] if nudged else unplanned_parts(ctx, question)
+            if missing:  # planned two of three things and answered (Dec 3)
+                nudged = True
+                messages.append({"role": "assistant", "content": answer})
+                messages.append(reminder(NUDGE_PARTS.format(missing="; ".join(missing))))
+                if verbose:
+                    print(f"round {round_number}: left out part of the plan ({missing}); reminding the model")
+                continue
             if needs_shortening(answer):  # thinking out loud, or far longer than a chat bubble
                 answer = shorten(client, model, question, answer)
             if proposals:  # it only suggested: "I've added" isn't true until the user accepts
@@ -440,10 +475,18 @@ def run_agent(
                     failed_calls[key] = result.removeprefix("Error: ")
             if name == "find_free_slots":
                 searched_free_time = True
+            if name == "get_schedule" and not result.startswith("Error"):
+                lookups += 1
+                if lookups >= LOOKUPS_BEFORE_NOTE:  # it searched week after week for a dentist appointment that isn't there
+                    result = json.dumps({**json.loads(result), "note": LOOKED_ENOUGH.format(n=lookups)}, ensure_ascii=False)
             if name.startswith("propose_") and not result.startswith("Error"):
                 proposals += 1
                 summary = json.loads(result).get("summary", "")  # "Suggested new event 'X' on Monday, ... Nothing ..."
                 made.append(summary.split(". Nothing changes")[0].removeprefix("Suggested ").strip())
+            if name in ("plan_sessions", "plan_work") and not result.startswith("Error"):
+                planned = json.loads(result).get("suggested", [])  # each {"suggestion_id", "when"}
+                proposals += len(planned)
+                made += [f"{json.loads(arguments).get('name', 'event')} on {p['when']}" for p in planned]
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
             if verbose:
                 print(f"round {round_number}: {name}({arguments}) ({seconds}s) -> {result[:100]}...")

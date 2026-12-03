@@ -218,6 +218,57 @@ right on its own, and self-training can only reinforce what the model already do
 fewer give-ups.** Next for "tight": a harness fix (find_free_slots reporting the total free time, so the model
 doesn't have to add it up) or a stronger teacher model for those examples.
 
+## Round 3 preparation (Nov 18 – Dec 3): code that counts, so the model doesn't have to
+
+Goal: 95% of eval runs passed (from 79%). Two training rounds changed accuracy by nothing measurable, and the
+failures were mostly counting, arithmetic and bookkeeping a 4B model is bad at and code is perfect at. So the
+harness changed first; round 3 then trains on the new tools.
+
+Where the Nov 14 (round 2) failures were, and what changed:
+
+| category | passed | change |
+|---|---|---|
+| tight (hours that don't fit) | 35% | `plan_work`: hours before a deadline, in blocks of at most 2 h; says plainly when they don't all fit (then it uses all the free time) |
+| goal (weekly goals) | 45% | `plan_sessions`: counts what's booked this week (also done ones; "work out" counts "Gym"), suggests only the missing ones on free days without one, at the usual time if free |
+| plan (several at once) | 39% | both tools, once per piece of work |
+| injection | 75% | event and task names that read like orders to an AI are hidden from the model (Google invites now reach the calendar) |
+| time (11 PM, "tonight") | 78% | `get_schedule` and `find_free_slots` say when today is over; 4 right answers ("tonight is over") were failed by the check: the phrase list was widened (no bare "over") |
+| lookup | 79% | each event's length worked out in UTC (a night shift across the clock change is 7 h, not 8); finished tasks listed apart |
+| depends | 80% | a move says which time it frees |
+| unclear | 85% | from the 3rd `get_schedule` call, the result says: if it isn't there, say you can't find it (it looked 8 times for a dentist appointment) |
+| conflict, move | 85%, 94% | a move keeps the event's length unless the user asks for one; a clash says "tell the user" (it quietly picked next week's Tuesday) |
+
+The planning tools are offered only when the message is about goals, hours or deadlines (`PLAN_WORDS`), never for
+journal requests. `scripts/check_plan_tools.py` plays the calls a model should make through the real tools and
+checks: all 58 tight / goal / plan cases pass, so any failure left there is the model's, not the tools'
+(`tests/test_plan_tools.py` runs it). The test set is unchanged (296 cases, same questions); three move cases got a
+new sample wrong answer (wrong time instead of wrong length, which the tool now prevents). Re-scored with the wider
+"tonight" phrases, Nov 14's round 2 is 79.8% instead of 79.4%.
+
+**First measurement (Dec 3, RTX 4090, original Qwen3.5-4B + these tools, 3 runs per case): 815/888 = 92%**
+(95% range 90-93%), against ~78% for the same model on Nov 14. By category: tight 44 → 83%, plan 32 → 72%,
+injection → 98%, time → 97%, unclear → 100%, conflict → 94%, lookup → 92%; left: goal 77%, plan 72%, depends 81%.
+(That pod's host was then removed by RunPod, with the collected data; the run was redone on a new pod.)
+
+A laptop run of the goal / plan / depends cases (Ollama, the original model at 4 bits) showed why goal and plan
+still failed, all fixed in code the same day:
+- `in_addition` set for a plain goal ("coffee 3 times this week" -> 3 new instead of 2): now honored only when the
+  user says add / more / another / extra.
+- New sessions named "Work out" while the calendar says "Gym" (the checks look for the calendar's word): new
+  sessions now take the calendar's name for the activity.
+- "Study once" read as every weekday: when the message has exactly one count, that count is used.
+- Deadlines like "Friday, March 12 23:59" or "2026-10-13 8:00" were refused (a lost round): read with dateutil
+  when they include a time.
+- One part of a multi-part request forgotten (the essay draft, the PHY writeup, the coffee sessions): before the
+  final answer, one reminder lists named tasks and session goals not planned yet (`unplanned_parts`).
+- `plan_work` reads a task's hours and due date from the task list when given only its name; a hand-made duplicate
+  of something a planning tool handled in the same answer is refused; the move tool gives the freed time as exact
+  start/end strings.
+
+Round 3 on the pod: fresh data only (rounds 1-2 were collected with the old tools):
+`TASKS=800 MINUTES=90 START=9000 TRAIN_ARGS="--easy-keep 0.5" bash steady/ai/deploy/runpod_train.sh`; step 6 packs
+the fine-tuned model for the Mac's Ollama (`steady-planner-ollama.tar`).
+
 ## Caveats
 
 - The teacher is the model itself: this repeats its best behavior, it doesn't add new skills.

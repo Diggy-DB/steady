@@ -17,6 +17,7 @@
     DELETE /memories/journal/{id}       forget what one journal entry taught
     POST /calendars                     import a calendar (Google, iCloud, Outlook, ...) from its private .ics address
     POST /calendars/sync                bring imported calendars up to date (one, all, or only ones not tried lately)
+    POST /transcribe                    a voice message (audio file) -> its text, with Whisper on this server
     GET  /health
 
 Two modes, chosen with the STORE environment variable:
@@ -51,7 +52,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from ai import agent, calendar_import, syllabus
+from ai import agent, calendar_import, syllabus, voice
 from ai.agent import run_agent
 from ai.llm import AI_DIR, load_settings, make_client, thinking_off
 from ai.memory import UserMemory, build_user_memory
@@ -574,3 +575,32 @@ def sync_calendars(request: CalendarSyncRequest, ctx: ToolContext = Depends(cont
     if request.import_id is not None and not results and not older:
         raise HTTPException(404, f"no imported calendar {request.import_id}")
     return results
+
+
+# ---- Voice messages (voice.py): the chat's microphone button. The audio is read in memory and dropped. ----
+
+transcriber: voice.Transcriber | None = None
+if os.getenv("VOICE", "on") != "off":
+    transcriber = voice.Transcriber()
+    threading.Thread(target=transcriber.warm_up, daemon=True).start()  # so the first message doesn't wait for it
+voice_pool = ThreadPoolExecutor(max_workers=int(os.getenv("VOICE_WORKERS", "2")))  # Whisper is CPU-heavy
+
+
+class Transcript(BaseModel):
+    text: str
+    language: str = ""
+    seconds: float = 0
+
+
+@app.post("/transcribe", response_model=Transcript)
+def transcribe(file: UploadFile = File(...), ctx: ToolContext = Depends(context)) -> Transcript:
+    """A voice message's words. Only for signed-in users (context checks the token): Whisper costs CPU."""
+    if transcriber is None:
+        raise HTTPException(503, "Voice messages are switched off on this server")
+    data = file.file.read(voice.MAX_AUDIO_BYTES + 1)
+    if len(data) > voice.MAX_AUDIO_BYTES:
+        raise HTTPException(413, "That recording is too long; keep voice messages under 2 minutes")
+    try:
+        return Transcript(**voice_pool.submit(transcriber.transcribe, data).result(timeout=120))
+    except voice.VoiceError as error:
+        raise HTTPException(400, f"Couldn't turn that into text: {error}") from None

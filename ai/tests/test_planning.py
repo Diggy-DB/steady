@@ -108,9 +108,10 @@ def test_cannot_move_an_event_that_is_over():
         propose_move_event(ctx, "e2", "2026-10-07 16:00", "2026-10-07 18:00", "")
 
 
-def test_agent_offers_all_eight_tools():
+def test_agent_has_all_ten_tools():
     assert set(TOOLS) == {"get_schedule", "find_free_slots", "propose_new_event", "propose_move_event",
-                          "propose_new_task", "propose_delete", "get_journal", "propose_journal_entry"}
+                          "propose_new_task", "propose_delete", "get_journal", "propose_journal_entry",
+                          "plan_sessions", "plan_work"}
 
 
 def test_free_slots_leave_out_full_days():

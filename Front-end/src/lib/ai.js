@@ -49,6 +49,14 @@ export const ai = {
     return call("/syllabus", { form });
   },
   syllabusImport: (importId) => call(`/syllabus/${importId}`, { method: "GET" }),
+
+  // Voice messages: the recording's words, from Whisper on the AI server (the audio isn't kept).
+  transcribe: (blob) => {
+    const form = new FormData();
+    const type = blob.type || "";
+    form.append("file", blob, `voice.${type.includes("mp4") ? "m4a" : type.includes("ogg") ? "ogg" : "webm"}`);
+    return call("/transcribe", { form });
+  },
   decline: (suggestionId) => call(`/suggestions/${suggestionId}/decline`),
 
   // Long-term memory: what Steady has learned about the user from chats and journal entries.

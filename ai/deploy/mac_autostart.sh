@@ -19,6 +19,7 @@
 #   OLLAMA_MODELS   where Ollama keeps its models (default: Ollama's own, ~/.ollama/models)
 #   CORS_ORIGINS    web pages allowed to call the AI (default: the GitHub Pages site and localhost:5173)
 #   TS_HOSTNAME     the machine's name in the address (default: steady-ai)
+#   OLLAMA_NUM_PARALLEL  requests the model answers at the same time (default: 4)
 set -euo pipefail
 
 AI_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,6 +30,7 @@ TS_SOCKET="$TS_STATE/tailscaled.sock"
 TS_HOSTNAME="${TS_HOSTNAME:-steady-ai}"
 CORS_ORIGINS="${CORS_ORIGINS:-https://diggy-db.github.io,http://localhost:5173}"
 OLLAMA_MODELS="${OLLAMA_MODELS:-$HOME/.ollama/models}"
+OLLAMA_NUM_PARALLEL="${OLLAMA_NUM_PARALLEL:-4}"  # chats answered at the same time (several people, or evals)
 PORT=8000
 LABELS=(org.steady.ollama org.steady.ai-server org.steady.tailscaled)
 
@@ -72,7 +74,7 @@ case "${1:-status}" in
     need ollama ollama
     [ -x "$AI_DIR/.venv/bin/uvicorn" ] || { echo "Run 'uv sync' in $AI_DIR first."; exit 1; }
     mkdir -p "$AGENTS" "$LOGS" "$TS_STATE"
-    plist org.steady.ollama ollama "OLLAMA_HOST=127.0.0.1:11434;OLLAMA_MODELS=$OLLAMA_MODELS;OLLAMA_CONTEXT_LENGTH=16384" \
+    plist org.steady.ollama ollama "OLLAMA_HOST=127.0.0.1:11434;OLLAMA_MODELS=$OLLAMA_MODELS;OLLAMA_CONTEXT_LENGTH=16384;OLLAMA_NUM_PARALLEL=$OLLAMA_NUM_PARALLEL" \
       "$HOME" "$(command -v ollama)" serve
     plist org.steady.ai-server ai-server "CORS_ORIGINS=$CORS_ORIGINS" \
       "$AI_DIR" "$AI_DIR/.venv/bin/uvicorn" ai.server:app --host 127.0.0.1 --port "$PORT"

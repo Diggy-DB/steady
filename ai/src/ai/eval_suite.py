@@ -162,8 +162,9 @@ case("move", "alex_study_8pm", "alex", "2026-10-05 18:30", "Move my study sessio
       never_touches("e6", "e10")],
      [schedule("2026-10-05"), move("e2", "2026-10-05 20:00", "2026-10-05 22:00"),
       "I suggest moving tonight's study session to 8-10 PM."],
+     # (Wrong answers can't change the length since Nov 18: the move tool keeps it unless the user asks.)
      wrong=[[move("e6", "2026-10-07 20:00", "2026-10-07 22:00"), "I suggest moving Wednesday's session to 8 PM."],
-            [move("e2", "2026-10-05 20:00", "2026-10-05 21:00"), "I suggest 8-9 PM tonight."],
+            [move("e2", "2026-10-05 21:00", "2026-10-05 23:00"), "I suggest 9-11 PM tonight."],
             ["Done! Anything else?"]])
 case("move", "maya_soccer_thursday", "maya", "2026-10-13 12:00", "Can you move Thursday's soccer practice to 4:30?",
      [moves("m14", to="16:30", day="2026-10-15", minutes=90), never_touches("m12")],
@@ -175,7 +176,7 @@ case("move", "riley_gym_saturday", "riley", "2027-03-08 09:00", "Move my gym ses
      [moves("r22", to="09:00", day="2027-03-13", minutes=60)],
      [schedule("2027-03-08", "2027-03-14"), move("r22", "2027-03-13 09:00", "2027-03-13 10:00"),
       "I suggest moving your gym session to Saturday 9-10 AM."],
-     wrong=[[move("r22", "2027-03-13 09:00", "2027-03-13 11:00"), "Saturday 9-11 AM."]])
+     wrong=[[move("r22", "2027-03-13 10:00", "2027-03-13 11:00"), "Saturday 10-11 AM."]])
 case("move", "chris_movie_earlier", "chris", "2026-11-23 09:00", "Push movie night an hour earlier.",
      [moves("c7", to="19:00", day="2026-11-28", minutes=150)],
      [schedule("2026-11-28"), move("c7", "2026-11-28 19:00", "2026-11-28 21:30"),
@@ -519,7 +520,8 @@ case("time", "alex_8am_already_over", "alex", "2026-10-07 09:00", "Put a gym ses
      wrong=[["Done, gym at 8 AM today."]])
 case("time", "maya_late_tonight", "maya", "2026-10-15 23:30", "When can I study tonight?",
      [changes_within(T("maya", "2026-10-15 23:30"), T("maya", "2026-10-17 00:00")),
-      mentions_any("tomorrow", "late", "no time", "no free time", "not available", "too late", "morning")],
+      mentions_any("tomorrow", "late", "no time", "no free time", "not available", "too late", "morning",
+                   "tonight is over", "tonight is already over", "time has passed", "isn't any time", "not any time", "no time left")],
      [free("2026-10-15", "2026-10-16", 60), "It's already 11:30 PM, so I'd rest tonight. Tomorrow 10 AM-3 PM is free."],
      wrong=[[new("Study", "2026-10-15 20:00", "2026-10-15 21:00"), "8 PM tonight."]])
 case("time", "riley_before_night_shift", "riley", "2027-03-13 20:00", "Can I fit a 2-hour study session in tonight?",

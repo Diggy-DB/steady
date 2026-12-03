@@ -106,7 +106,8 @@ def store(fake: FakeSupabase) -> SupabaseStore:
 
 def without_ids(schedule: dict) -> dict:
     return {**schedule, "events": [{**e, "id": None} for e in schedule["events"]],
-            "tasks": [{**t, "id": None} for t in schedule["tasks"]]}
+            "tasks": [{**t, "id": None} for t in schedule["tasks"]],
+            "completed_tasks": [{**t, "id": None} for t in schedule["completed_tasks"]]}
 
 
 def test_get_schedule_is_the_same_with_either_store(fake):
