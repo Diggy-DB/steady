@@ -257,7 +257,7 @@ class FakeWithImports(FakeSupabase):
         self.next_id = 1000
 
     def handle(self, request: httpx.Request) -> httpx.Response:
-        if request.method != "POST" or not request.url.path.endswith(("/calendar_events", "/calendar_imports")):
+        if request.method != "POST" or not request.url.path.endswith(("/calendar_events", "/calendar_imports", "/tasks")):
             return super().handle(request)
         assert request.headers["authorization"] == f"Bearer {TOKEN}"
         self.requests.append(request)
@@ -274,7 +274,9 @@ class FakeWithImports(FakeSupabase):
             if table == "calendar_imports" and any(r["url"] == row["url"] for r in self.tables[table]):
                 return httpx.Response(409, json={"message": "duplicate key"})
             self.next_id += 1
-            new = {("import_id" if table == "calendar_imports" else "event_id"): self.next_id, **row}
+            new = {{"calendar_imports": "import_id", "tasks": "task_id"}.get(table, "event_id"): self.next_id, **row}
+            if table == "tasks":
+                new.setdefault("status", "NOT_STARTED")
             if table == "calendar_imports":
                 new.update(last_checked_at=None, last_synced_at=None, last_error=None)
             self.tables[table].append(new)
@@ -419,3 +421,55 @@ def test_import_and_sync_through_the_server(monkeypatch, fake):
     [result] = api.post("/calendars/sync", json={}, headers=auth).json()
     assert result["ok"] and result["changed"] == 0
     assert api.post("/calendars/sync", json={"import_id": 999}, headers=auth).status_code == 404
+
+
+# ---- Due dates from school calendars (D2L, Canvas) and deadline-like items become tasks (Dec 3) ----
+
+CANVAS = "https://msu.instructure.com/feeds/calendars/user_abc123.ics"
+HW = vevent("hw3@canvas", "HW 3", ";VALUE=DATE:20261120", ";VALUE=DATE:20261121")                  # all-day due date
+QUIZ = vevent("quiz2@canvas", "Quiz 2", ";TZID=America/New_York:20261119T235900", ";TZID=America/New_York:20261119T235900")
+LECTURE = vevent("lec@canvas", "CSE 232 lecture", ";TZID=America/New_York:20261119T100000", ";TZID=America/New_York:20261119T112000")
+BIRTHDAY = vevent("bday@google", "Mom's birthday", ";VALUE=DATE:20261121", ";VALUE=DATE:20261122")
+PROJECT = vevent("proj@google", "CSE 232 project due", ";VALUE=DATE:20261122", ";VALUE=DATE:20261123")
+ESSAY = vevent("essay@google", "Essay due", ";TZID=America/New_York:20261120T235900")            # no end: a moment
+
+
+def deadlines(data: bytes, lms: bool, tz: ZoneInfo = DETROIT):
+    return ci.read_deadlines(ci.parse_calendar(data), tz, date(2026, 11, 1), date(2026, 12, 31), lms)
+
+
+def test_a_school_calendars_due_dates_become_tasks_and_its_classes_stay_events():
+    feed = ics(HW, QUIZ, LECTURE)
+    assert ci.is_lms(CANVAS) and not ci.is_lms(GOOGLE)
+    tasks = {t["name"]: t for t in deadlines(feed, lms=True)}
+    assert set(tasks) == {"HW 3", "Quiz 2"}
+    assert tasks["HW 3"]["date"] == "2026-11-20" and tasks["HW 3"]["description"] == "Due that day"
+    assert tasks["Quiz 2"]["description"] == "Due 11:59 PM"
+    assert [r["name"] for r in ci.read_calendar(ci.parse_calendar(feed), DETROIT, date(2026, 11, 1), date(2026, 12, 31), True)] == ["CSE 232 lecture"]
+
+
+def test_in_a_personal_calendar_only_deadline_like_items_become_tasks():
+    feed = ics(BIRTHDAY, PROJECT, ESSAY, REMINDER)
+    assert {t["name"] for t in deadlines(feed, lms=False)} == {"CSE 232 project due", "Essay due"}
+    events = ci.read_calendar(ci.parse_calendar(feed), DETROIT, date(2026, 11, 1), date(2026, 12, 31))
+    assert [e["name"] for e in events] == ["Pay rent"]  # a reminder with no deadline words stays a 15-minute event
+
+
+def test_syncing_due_dates_keeps_what_the_user_marked_done(fake):
+    s = store(fake)
+    feed = ics(HW, QUIZ, LECTURE)
+    result = ci.add_import(s, "user-1", CANVAS, "", NOW, fetch=lambda url: feed)
+    assert result["ok"] and result["tasks"] == 2 and result["name"] == "Canvas"
+    tasks = {t["name"]: t for t in fake.tables["tasks"] if t.get("import_id")}
+    assert all(t["changeable"] is False and t["status"] == "NOT_STARTED" for t in tasks.values())
+    tasks["HW 3"]["status"] = "COMPLETED"  # the user ticks it off in the app
+
+    renamed = vevent("quiz2@canvas", "Quiz 2 (chapters 4-5)", ";TZID=America/New_York:20261119T235900", ";TZID=America/New_York:20261119T235900")
+    ci.sync_imports(s, "user-1", NOW + timedelta(hours=2), fetch=lambda url: ics(HW, renamed, LECTURE))
+    tasks = {t["external_id"]: t for t in fake.tables["tasks"] if t.get("import_id")}
+    assert tasks["hw3@canvas"]["status"] == "COMPLETED"  # an update never resets it
+    assert tasks["quiz2@canvas"]["name"] == "Quiz 2 (chapters 4-5)"
+
+    ci.sync_imports(s, "user-1", NOW + timedelta(hours=4), fetch=lambda url: ics(LECTURE))  # both gone from the feed
+    left = [t["name"] for t in fake.tables["tasks"] if t.get("import_id")]
+    assert left == ["HW 3"]  # the finished one stays as history; the open one follows the feed away

@@ -13,11 +13,13 @@
     POST /suggestions/{id}/decline      mark it DECLINED, log it
     GET  /memories                      what Steady remembers about the user (long-term memory)
     DELETE /memories/{id}               forget one memory
+    DELETE /memories                    forget everything remembered about the user (before deleting the account)
     POST /memories/journal/{id}         learn from a saved journal entry (in the background)
     DELETE /memories/journal/{id}       forget what one journal entry taught
     POST /calendars                     import a calendar (Google, iCloud, Outlook, ...) from its private .ics address
     POST /calendars/sync                bring imported calendars up to date (one, all, or only ones not tried lately)
     POST /transcribe                    a voice message (audio file) -> its text, with Whisper on this server
+    POST /plan-week                     plan this week: weekly goals and tasks due, as suggestions (weekly.py)
     GET  /health
 
 Two modes, chosen with the STORE environment variable:
@@ -52,7 +54,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from ai import agent, calendar_import, syllabus, voice
+from ai import agent, calendar_import, syllabus, voice, weekly
 from ai.agent import run_agent
 from ai.llm import AI_DIR, load_settings, make_client, thinking_off
 from ai.memory import UserMemory, build_user_memory
@@ -493,6 +495,12 @@ def list_memories(ctx: ToolContext = Depends(context)) -> list[dict]:
     return require_memory().list(ctx.user_id)
 
 
+@app.delete("/memories")
+def forget_everything(ctx: ToolContext = Depends(context)) -> dict:
+    """Called by the website just before it deletes the account. Without long-term memory there's nothing to forget."""
+    return {"forgotten": memory.forget_all(ctx.user_id) if memory else 0}
+
+
 @app.delete("/memories/{memory_id}")
 def delete_memory(memory_id: str, ctx: ToolContext = Depends(context)) -> dict:
     if not require_memory().delete(ctx.user_id, memory_id):
@@ -604,3 +612,10 @@ def transcribe(file: UploadFile = File(...), ctx: ToolContext = Depends(context)
         return Transcript(**voice_pool.submit(transcriber.transcribe, data).result(timeout=120))
     except voice.VoiceError as error:
         raise HTTPException(400, f"Couldn't turn that into text: {error}") from None
+
+
+# ---- Plan my week (weekly.py): weekly goals and tasks due, planned in code, as suggestions to accept. ----
+
+@app.post("/plan-week")
+def plan_my_week(ctx: ToolContext = Depends(context)) -> dict:
+    return weekly.plan_week(ctx)

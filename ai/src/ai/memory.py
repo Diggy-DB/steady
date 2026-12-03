@@ -112,6 +112,14 @@ class UserMemory:
             for m in found["results"]
         ]
 
+    def forget_all(self, user_id: str) -> int:
+        """Delete everything remembered about this user (when they delete their account). Returns how many."""
+        with self.lock:
+            found = self.memory.get_all(filters={"user_id": user_id}, top_k=10000)
+            for m in found["results"]:
+                self.memory.delete(m["id"])
+        return len(found["results"])
+
     def delete(self, user_id: str, memory_id: str) -> bool:
         """Delete one memory, only if it belongs to this user."""
         with self.lock:

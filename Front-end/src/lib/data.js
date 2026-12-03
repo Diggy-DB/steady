@@ -52,6 +52,20 @@ export async function addEvent(event) {
   return shortTimes(row);
 }
 
+// `overnight` (for a repeating series, whose first day isn't known on screen): the end day is the stored first day,
+// or the day after it.
+export async function updateEvent(eventId, changes) {
+  let update = changes;
+  if ("overnight" in changes) {
+    const { overnight, ...rest } = changes;
+    const row = check(await supabase.from("calendar_events").select("start_date").eq("event_id", eventId).single());
+    const end = new Date(`${row.start_date}T12:00:00`);
+    if (overnight) end.setDate(end.getDate() + 1);
+    update = { ...rest, end_date: dateString(end.getFullYear(), end.getMonth(), end.getDate()) };
+  }
+  return shortTimes(check(await supabase.from("calendar_events").update(update).eq("event_id", eventId).select().single()));
+}
+
 export async function deleteEvent(eventId) {
   check(await supabase.from("calendar_events").delete().eq("event_id", eventId));
 }
@@ -143,4 +157,112 @@ export async function loadCalendarImports() {
 // Removes the import and, in the database, every event it brought in. Nothing changes in the other calendar.
 export async function deleteCalendarImport(importId) {
   check(await supabase.from("calendar_imports").delete().eq("import_id", importId));
+}
+
+
+// ---- Weekly goals (weekly_goals): "Gym 3 times a week, an hour each"; "Plan my week" plans them (AI server). ----
+
+export async function loadGoals() {
+  return check(await supabase.from("weekly_goals").select("*").order("created_at"));
+}
+
+export async function addGoal(goal) {
+  return check(await supabase.from("weekly_goals").insert(goal).select().single());
+}
+
+export async function updateGoal(goalId, changes) {
+  return check(await supabase.from("weekly_goals").update(changes).eq("goal_id", goalId).select().single());
+}
+
+export async function deleteGoal(goalId) {
+  check(await supabase.from("weekly_goals").delete().eq("goal_id", goalId));
+}
+
+
+// ---- Focus sessions (focus_sessions): time actually spent, from the focus timer. ----
+
+export async function saveFocusSession({ task_id = null, label = "", started_at, minutes }) {
+  check(await supabase.from("focus_sessions").insert({ task_id, label: label.slice(0, 200), started_at, minutes }));
+}
+
+// Minutes focused per task id, for the tasks shown.
+export async function loadFocusTotals(taskIds) {
+  if (!taskIds.length) return {};
+  const rows = check(await supabase.from("focus_sessions").select("task_id, minutes").in("task_id", taskIds));
+  const totals = {};
+  for (const r of rows) totals[r.task_id] = (totals[r.task_id] ?? 0) + r.minutes;
+  return totals;
+}
+
+
+// ---- Weekly review: one week's events, tasks, focus time, journal days and AI suggestions. ----
+
+export async function loadWeek(monday) {
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(`${monday}T12:00:00`);
+    d.setDate(d.getDate() + i);
+    return dateString(d.getFullYear(), d.getMonth(), d.getDate());
+  });
+  const [first, last] = [days[0], days[6]];
+  const startIso = new Date(`${first}T00:00:00`).toISOString();
+  const endIso = new Date(`${last}T23:59:59`).toISOString();
+  const [events, repeating, tasks, focus, journals, suggestions] = await Promise.all([
+    supabase.from("calendar_events").select("*").is("recurrence_rule", null).gte("end_date", first).lte("start_date", last),
+    supabase.from("calendar_events").select("*").not("recurrence_rule", "is", null).lte("start_date", last),
+    supabase.from("tasks").select("*").gte("date", first).lte("date", last),
+    supabase.from("focus_sessions").select("*").gte("started_at", startIso).lte("started_at", endIso),
+    supabase.from("journals").select("date").gte("date", first).lte("date", last),
+    supabase.from("ai_suggestions").select("status, created_at").gte("created_at", startIso).lte("created_at", endIso),
+  ]);
+  return {
+    days,
+    events: [...check(events), ...check(repeating).flatMap((row) => expandEvent(row, first, last))].map(shortTimes),
+    tasks: check(tasks),
+    focus: check(focus),
+    journals: check(journals),
+    suggestions: check(suggestions),
+  };
+}
+
+
+// ---- Your data (Settings): download everything, or delete the account. ----
+
+// Every row of one of the user's tables (Row Level Security returns only theirs), 1000 at a time: the API's limit.
+// `own`: a column that must be the user's id, for tables that also show other people's rows (study groups).
+async function allRows(table, columns = "*", own = null, userId = null) {
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    let query = supabase.from(table).select(columns);
+    if (own) query = query.eq(own, userId);
+    const page = check(await query.range(from, from + 999));
+    rows.push(...page);
+    if (page.length < 1000) return rows;
+  }
+}
+
+// Secret links (an imported calendar's address, the calendar link's token) are left out, in case the file is shared.
+export const EXPORT_TABLES = {
+  users: "*", calendar_events: "*", tasks: "*", journals: "*", ai_suggestions: "*", activity_log: "*",
+  daily_overviews: "*", chat_conversations: "*", chat_messages: "*", ai_feedback: "*", weekly_goals: "*",
+  focus_sessions: "*", calendar_imports: "import_id, name, last_synced_at, last_error, created_at",
+  // Study groups: the groups I'm in (not their invite codes), my membership, and the sessions I planned.
+  study_groups: "group_id, name, created_at", group_members: ["*", "user_id"], group_sessions: ["*", "created_by"],
+};
+
+export async function exportMyData(memories = null) {
+  const data = { exported_at: new Date().toISOString(), app: "Steady Planner" };
+  const { data: { user } } = await supabase.auth.getUser();
+  for (const [table, spec] of Object.entries(EXPORT_TABLES)) {
+    const [columns, own] = Array.isArray(spec) ? spec : [spec, null];
+    data[table] = await allRows(table, columns, own, user?.id);
+  }
+  data.ai_memories = memories ?? "The AI server wasn't reachable, so what it remembers isn't included.";
+  return data;
+}
+
+// Deletes the signed-in account and everything of theirs (delete_my_account in the database), then signs out.
+export async function deleteMyAccount() {
+  const { error } = await supabase.rpc("delete_my_account");
+  if (error) throw new Error(error.message);
+  await supabase.auth.signOut();
 }

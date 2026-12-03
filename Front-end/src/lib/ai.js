@@ -50,6 +50,9 @@ export const ai = {
   },
   syllabusImport: (importId) => call(`/syllabus/${importId}`, { method: "GET" }),
 
+  // Plan my week: weekly goals and tasks due this week, as suggestions (planned in code, no chat).
+  planWeek: () => call("/plan-week"),
+
   // Voice messages: the recording's words, from Whisper on the AI server (the audio isn't kept).
   transcribe: (blob) => {
     const form = new FormData();
@@ -62,6 +65,7 @@ export const ai = {
   // Long-term memory: what Steady has learned about the user from chats and journal entries.
   memories: () => call("/memories", { method: "GET" }),
   forgetMemory: (memoryId) => call(`/memories/${memoryId}`, { method: "DELETE" }),
+  forgetEverything: () => call("/memories", { method: "DELETE" }), // before deleting the account
   rememberJournal: (journalId) => call(`/memories/journal/${journalId}`),
   forgetJournal: (journalId) => call(`/memories/journal/${journalId}`, { method: "DELETE" }),
 

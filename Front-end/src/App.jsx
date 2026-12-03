@@ -3,10 +3,12 @@ import Login from "./pages/Login";
 import Signup from "./pages/Signup";
 import Home from "./pages/Home";
 import Settings from "./pages/Settings";
+import Review from "./pages/Review";
+import Groups from "./pages/Groups";
 import { Skeleton } from "./components/ui";
 import { profileIsEmpty } from "./lib/profile";
 import { applyOnboarding, takePending } from "./lib/onboarding";
-import { GOOGLE_PENDING, takeReturnTo, usesGoogle } from "./lib/auth";
+import { GOOGLE_PENDING, keepInviteForLogin, takeInvite, takeReturnTo, usesGoogle } from "./lib/auth";
 import { DETECTED_ZONE } from "./components/profile";
 import { go, useRoute } from "./lib/route";
 import { ai } from "./lib/ai";
@@ -20,13 +22,14 @@ import {
   loadCalendarImports,
   loadMonth,
   loadPendingSuggestions,
+  updateEvent,
   loadProfile,
   saveJournal,
   saveProfile,
   updateTask,
 } from "./lib/data";
 
-// The app shell: who is signed in, which page (#/login, #/signup, #/, #/settings), and the data and handlers
+// The app shell: who is signed in, which page (#/login, #/signup, #/, #/settings, #/review, #/groups), and the data and handlers
 // the pages share. The handlers are the same as before the redesign; only the pages around them are new.
 function App() {
   const today = new Date();
@@ -49,17 +52,27 @@ function App() {
     return () => listener.subscription.unsubscribe();
   }, []);
 
-  // Back from Google after connecting it in Settings: open Settings again.
+  // Back from Google after connecting it in Settings: open Settings again. Signed in after opening a study group's
+  // invite link while signed out: back to the invite.
   useEffect(() => {
     if (!session) return;
+    const invite = takeInvite();
+    if (invite) {
+      window.location.hash = invite;
+      return;
+    }
     const page = takeReturnTo();
     if (page) go(page);
   }, [session]);
 
-  // Signed in on the log-in or sign-up page: go home. Signed out anywhere else: go to log in.
+  // Signed in on the log-in or sign-up page: go home. Signed out anywhere else: go to log in (an invite link waits).
   useEffect(() => {
-    if (session && (route === "login" || route === "signup")) go("home");
-    if (session === null && route !== "login" && route !== "signup") go("login");
+    // (by the address, not `route`: the effect above may have just opened a waiting invite instead)
+    if (session && (route === "login" || route === "signup") && /^#\/(login|signup)/.test(window.location.hash)) go("home");
+    if (session === null && route !== "login" && route !== "signup") {
+      if (route === "groups") keepInviteForLogin(window.location.hash);
+      go("login");
+    }
   }, [session, route]);
 
   // Load the shown month's events, tasks and journal entries from Supabase.
@@ -180,6 +193,12 @@ function App() {
     }
   }
 
+  // Throws, so the edit form can show what went wrong; reloads the month so a moved or repeating event shows right.
+  async function handleUpdateEvent(id, changes) {
+    await updateEvent(id, changes);
+    await reload();
+  }
+
   async function handleDeleteEvent(id) {
     try {
       await deleteEvent(id);
@@ -259,6 +278,16 @@ function App() {
   }
   if (!session) return route === "signup" ? <Signup /> : <Login />;
 
+  if (route === "review") return <Review profile={profile} />;
+
+  if (route === "groups") {
+    return profile ? (
+      <Groups profile={profile} onCalendarChanged={reload} />
+    ) : (
+      <div className="page" aria-busy="true"><Skeleton height={64} /><Skeleton height={400} /></div>
+    );
+  }
+
   if (route === "settings") {
     return profile ? (
       <Settings profile={profile} email={session.user.email} onSaved={setProfile} onCalendarChanged={reload} />
@@ -289,6 +318,7 @@ function App() {
       handlers={{
         onAddEvent: handleAddEvent,
         onDeleteEvent: handleDeleteEvent,
+        onUpdateEvent: handleUpdateEvent,
         onAddTask: handleAddTask,
         onUpdateTask: handleUpdateTask,
         onDeleteTask: handleDeleteTask,

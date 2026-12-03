@@ -146,3 +146,14 @@
 .agenda .now-row .when { padding: 0; }
 .agenda .now-row .now-tag { background: var(--red); color: var(--now-ink); font-family: var(--mono); font-size: 11px; font-weight: 700;
   border: 2px solid var(--line); border-radius: 5px; padding: 1px 5px; justify-self: start; }
+
+/* Plan my week, and the focus timer bar */
+.plan-week { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.plan-prompt { display: flex; align-items: center; gap: 8px; font-weight: 800; }
+.plan-prompt .icon-btn { width: 32px; height: 32px; }
+.focus-bar { position: fixed; left: 24px; bottom: 24px; z-index: 45; display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px; max-width: calc(100vw - 140px); background: var(--surface); flex-wrap: wrap; }
+.focus-time { font-family: var(--mono); font-size: 22px; font-weight: 900; color: var(--ink); }
+.focus-label { font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+.task-desc.focused { font-family: var(--mono); font-weight: 700; }
+@media (max-width: 767px) { .focus-bar { left: 12px; right: 92px; bottom: 16px; max-width: none; } }

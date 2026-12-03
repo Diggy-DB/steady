@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Field, ProgressBar } from "../ui";
 import Modal from "../ui/Modal";
-import { Check, Lock, Pencil, Plus, Repeat, Trash } from "../ui/icons";
+import { Check, Lock, Pencil, Play, Plus, Repeat, Trash, Users } from "../ui/icons";
+import { startFocus } from "../FocusTimer";
 import { describeRule } from "../../lib/recurrence";
 import { describeSuggestion, suggestionDay } from "../../lib/suggestions";
 
@@ -226,8 +227,77 @@ export function AddEventDialog({ date, onAdd, onClose }) {
   );
 }
 
-export function EventDialog({ event, onDelete, onClose }) {
+// The day `iso` plus `days` ("2026-12-07" + 1 -> "2026-12-08").
+const addDays = (iso, days) => {
+  const d = new Date(`${iso}T12:00:00`);
+  d.setDate(d.getDate() + days);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+// An event's details; Delete; and Edit (name, day, times, fixed). Imported events are read-only (they follow the
+// calendar they came from). A repeating class is edited as a whole series. `original` is the event as stored: what's
+// on screen may be cut at midnight (eventsOn), and the form needs its real times.
+export function EventDialog({ event, original = event, onDelete, onUpdate, onClose }) {
   const fixed = !event.changeable;
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(original.name);
+  const [day, setDay] = useState(original.start_date);
+  const [startTime, setStartTime] = useState(original.start_time.slice(0, 5));
+  const [endTime, setEndTime] = useState(original.end_time.slice(0, 5));
+  const [isFixed, setIsFixed] = useState(!original.changeable);
+  const [problem, setProblem] = useState("");
+  const [saving, setSaving] = useState(false);
+  const overnight = endTime <= startTime;
+
+  async function save(e) {
+    e.preventDefault();
+    if (name.trim() === "") return setProblem("Give the event a name.");
+    if (endTime === startTime) return setProblem("It has to end at a different time than it starts.");
+    // A one-off event moves to the chosen day. A repeating class keeps its first day: what's on screen is one week's
+    // copy (with that week's date), so the stored first day is left alone and only the end day follows `overnight`.
+    const fields = { name: name.trim(), start_time: startTime, end_time: endTime, changeable: !isFixed };
+    setSaving(true);
+    setProblem("");
+    try {
+      await onUpdate(event.event_id, original.repeats
+        ? { ...fields, overnight }
+        : { ...fields, start_date: day, end_date: overnight ? addDays(day, 1) : day });
+      onClose();
+    } catch (err) {
+      setProblem(err.message);
+      setSaving(false);
+    }
+  }
+
+  if (editing) {
+    return (
+      <Modal title={`Edit ${original.repeats ? "every week" : "event"}`} color="blue" onClose={onClose}>
+        <form className="add-form" style={{ border: "none", padding: 0 }} onSubmit={save} noValidate>
+          <Field label="Event name" value={name} onChange={(e) => setName(e.target.value)} />
+          {original.repeats ? (
+            <p className="note"><Repeat /> {describeRule(original.recurrence_rule)}: the new name and times apply to every week.</p>
+          ) : (
+            <Field label="Day" type="date" value={day} onChange={(e) => setDay(e.target.value)} />
+          )}
+          <div className="row2">
+            <Field label="Starts" type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} />
+            <Field label="Ends" type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} />
+          </div>
+          {overnight && endTime !== startTime && <p className="note">Ends the next day, at {clock(endTime)}.</p>}
+          <label className="check-label">
+            <input type="checkbox" checked={isFixed} onChange={(e) => setIsFixed(e.target.checked)} />
+            <span>Fixed (the AI can't move it)</span>
+          </label>
+          {problem && <p className="alert" role="alert">{problem}</p>}
+          <div className="btn-row">
+            <button type="submit" className="btn" disabled={saving}><Check width={18} height={18} /> {saving ? "Saving…" : "Save"}</button>
+            <button type="button" className="btn surface" onClick={() => setEditing(false)} disabled={saving}>Cancel</button>
+          </div>
+        </form>
+      </Modal>
+    );
+  }
+
   return (
     <Modal title={event.name} color={fixed ? "purple" : colorOf(event.event_id)} onClose={onClose}>
       <p className="mono">{span(event)}</p>
@@ -235,16 +305,28 @@ export function EventDialog({ event, onDelete, onClose }) {
       {event.import_id ? (
         <p className="note"><Lock /> From a calendar you imported. Change or delete it there; Steady follows on its own.
           The AI plans around it and never suggests moving it.</p>
+      ) : event.group_session_id ? (
+        <p className="note"><Users /> A study group session. Whoever planned it changes it in <a href="#/groups">Study groups</a>,
+          and your calendar follows. The AI plans around it.</p>
       ) : fixed && <p className="note"><Lock /> Fixed. The AI never suggests moving it.</p>}
-      {!event.import_id && <button type="button" className="btn orange"
-        onClick={() => {
-          if (!event.repeats || window.confirm(`Delete "${event.name}" on every day it repeats?`)) {
-            onDelete(event.event_id);
-            onClose();
-          }
-        }}>
-        <Trash width={18} height={18} /> {event.repeats ? "Delete every week" : "Delete event"}
-      </button>}
+      {!event.import_id && (
+        <div className="btn-row">
+          {onUpdate && !event.group_session_id && (
+            <button type="button" className="btn surface" onClick={() => setEditing(true)}>
+              <Pencil width={18} height={18} /> {event.repeats ? "Edit every week" : "Edit"}
+            </button>
+          )}
+          <button type="button" className="btn orange"
+            onClick={() => {
+              if (!event.repeats || window.confirm(`Delete "${event.name}" on every day it repeats?`)) {
+                onDelete(event.event_id);
+                onClose();
+              }
+            }}>
+            <Trash width={18} height={18} /> {event.group_session_id ? "Not going" : event.repeats ? "Delete every week" : "Delete event"}
+          </button>
+        </div>
+      )}
     </Modal>
   );
 }
@@ -252,7 +334,9 @@ export function EventDialog({ event, onDelete, onClose }) {
 const NEXT = { NOT_STARTED: "IN_PROGRESS", IN_PROGRESS: "COMPLETED", COMPLETED: "NOT_STARTED" };
 const CHIP = { NOT_STARTED: ["To do", ""], IN_PROGRESS: ["Doing", "doing"], COMPLETED: ["Done", "done"] };
 
-export function TaskList({ date, tasks, onUpdateTask, onDeleteTask, onAddTask, adding, setAdding }) {
+const focusedText = (minutes) => (minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60 ? `${minutes % 60} min` : ""}`.trim() : `${minutes} min`);
+
+export function TaskList({ date, tasks, onUpdateTask, onDeleteTask, onAddTask, adding, setAdding, focused = {} }) {
   const mine = tasks.filter((t) => t.date === date);
   const done = mine.filter((t) => t.status === "COMPLETED").length;
   const [name, setName] = useState("");
@@ -291,13 +375,23 @@ export function TaskList({ date, tasks, onUpdateTask, onDeleteTask, onAddTask, a
                 <span className="task-main">
                   <span className="task-name">{t.name}</span>
                   {t.description && <span className="task-desc">{t.description}</span>}
+                  {focused[t.task_id] > 0 && <span className="task-desc focused">⏱ {focusedText(focused[t.task_id])} focused</span>}
                 </span>
                 <span className="task-side">
                   {t.created_by === "AI" && <span className="tag fill-purple">AI</span>}
+                  {t.import_id && <span className="tag fill-blue" title="From a calendar you imported (D2L, Canvas, ...)">Imported</span>}
                   <span className={`status-chip ${cls}`}>{label}</span>
-                  <button type="button" className="ghost-btn" onClick={() => onDeleteTask(t.task_id)} aria-label={`Delete task ${t.name}`}>
-                    <Trash />
-                  </button>
+                  {t.status !== "COMPLETED" && (
+                    <button type="button" className="ghost-btn" onClick={() => startFocus(t)} aria-label={`Focus on ${t.name} for 25 minutes`}
+                      title="Focus for 25 minutes">
+                      <Play />
+                    </button>
+                  )}
+                  {!t.import_id && ( // an imported due date follows its calendar; ticking it off still works
+                    <button type="button" className="ghost-btn" onClick={() => onDeleteTask(t.task_id)} aria-label={`Delete task ${t.name}`}>
+                      <Trash />
+                    </button>
+                  )}
                 </span>
               </li>
             );

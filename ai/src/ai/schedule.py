@@ -88,6 +88,10 @@ class FixtureStore:
                 return {**e, "changeable": False} if e.get("recurrence_rule") else e  # a series can't be moved as one event
         return None
 
+    def weekly_goals(self, user_id: str) -> list[dict]:
+        """Active weekly goals (weekly.py), e.g. {"activity": "Gym", "times": 3, "minutes": 60, "days": "any"}."""
+        return [g for g in self.data.get("weekly_goals", []) if g["user_id"] == user_id and g.get("active", True)]
+
     def tasks(self, user_id: str, first_day: date, last_day: date) -> list[dict]:
         """This user's tasks due between two days (inclusive)."""
         return [

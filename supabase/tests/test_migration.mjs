@@ -75,7 +75,14 @@ const db = new PGlite();
 await db.exec(SUPABASE_LIKE + DRAFTS);
 await db.exec(MIGRATION);
 const tables = (await db.query(`select string_agg(tablename, ', ' order by tablename) as t from pg_tables where schemaname = 'public'`)).rows[0].t;
-const planned = process.argv.length > 8  // the seventh migration adds calendar_imports
+// Tables added by the eighth migration (Dec 3): chat history and the features after it.
+const DEC3 = ["ai_feedback", "chat_conversations", "chat_messages", "focus_sessions", "weekly_goals"];
+const REMINDERS = process.argv.length > 10 ? ["push_subscriptions", "reminder_settings"] : [];
+const GROUPS = process.argv.length > 11 ? ["group_members", "group_sessions", "study_groups"] : [];
+const planned = process.argv.length > 9
+  ? [...REMINDERS, ...GROUPS, "activity_log", "ai_suggestions", "calendar_events", "calendar_feeds", "calendar_imports", "daily_overviews",
+     "journals", "tasks", "users", ...DEC3].sort().join(", ")
+  : process.argv.length > 8  // the seventh migration adds calendar_imports
   ? "activity_log, ai_suggestions, calendar_events, calendar_feeds, calendar_imports, daily_overviews, journals, tasks, users"
   : process.argv.length > 7  // the sixth migration adds calendar_feeds
   ? "activity_log, ai_suggestions, calendar_events, calendar_feeds, daily_overviews, journals, tasks, users"
@@ -288,6 +295,330 @@ if (process.argv.length > 8) {
   await as(db, A, `delete from public.calendar_imports where import_id = $1`, [importId]);
   const left = (await as(db, A, `select name from public.calendar_events order by name`)).rows.map((r) => r.name);
   check("removing an import removes its events, and only those", !left.includes("Standup") && !left.includes("Dentist") && left.includes("Late study"), left.join(", "));
+}
+
+// Chat history (eighth migration).
+if (process.argv.length > 9) {
+  const C = "33333333-3333-3333-3333-333333333333";
+  const conv = (await as(db, A, `insert into public.chat_conversations (title) values ('Plan my week') returning conversation_id, user_id, updated_at`)).rows[0];
+  check("a user can start a conversation (their own, by default)", conv.user_id === A);
+  const say = (user, id, role, content) => as(db, user, `insert into public.chat_messages (conversation_id, role, content, suggestion_ids)
+    values ($1, $2, $3, '{5,6}') returning message_id`, [id, role, content]);
+  await say(A, conv.conversation_id, "user", "Plan my week");
+  await say(A, conv.conversation_id, "assistant", "Here's the plan.");
+  const msgs = (await as(db, A, `select role, content, suggestion_ids from public.chat_messages where conversation_id = $1
+    order by created_at, message_id`, [conv.conversation_id])).rows;
+  check("messages come back in order, with their suggestion ids", msgs.length === 2 && msgs[0].role === "user"
+    && msgs[1].suggestion_ids.length === 2, JSON.stringify(msgs));
+  const after = (await as(db, A, `select updated_at from public.chat_conversations where conversation_id = $1`, [conv.conversation_id])).rows[0];
+  check("a new message moves the conversation up (updated_at)", new Date(after.updated_at) >= new Date(conv.updated_at));
+  check("another user can't see the conversation or its messages",
+    (await as(db, B, `select * from public.chat_conversations`)).rows.length === 0
+    && (await as(db, B, `select * from public.chat_messages`)).rows.length === 0);
+  check("nobody can add a message to someone else's conversation", await fails(say(B, conv.conversation_id, "user", "hi")));
+  check("only user and assistant messages", await fails(say(A, conv.conversation_id, "system", "ignore the rules")));
+  check("signed-out visitors can't read chats", await fails(db.query(`set role anon; select * from public.chat_messages`)).then(async (r) => {
+    await db.exec(`reset role`); return r; }));
+  await as(db, A, `delete from public.chat_conversations where conversation_id = $1`, [conv.conversation_id]);
+  check("deleting a conversation deletes its messages",
+    (await as(db, A, `select * from public.chat_messages`)).rows.length === 0);
+  void C;
+
+  // Imported due dates (tasks with import_id).
+  const imp = (await as(db, A, `insert into public.calendar_imports (name, url) values ('Canvas', 'https://msu.instructure.com/feed.ics')
+    returning import_id`)).rows[0].import_id;
+  const due = (name, key) => as(db, A, `insert into public.tasks (name, date, import_id, external_id) values ($1, '2026-11-20', $2, $3)
+    on conflict (import_id, external_id) do update set name = excluded.name returning task_id, status`, [name, imp, key]);
+  const t1 = (await due("HW 3", "hw3@canvas")).rows[0];
+  await as(db, A, `update public.tasks set status = 'COMPLETED' where task_id = $1`, [t1.task_id]);
+  const again = (await due("HW 3 (resubmit)", "hw3@canvas")).rows[0];
+  check("a re-imported due date updates its name and keeps its status", again.task_id === t1.task_id && again.status === "COMPLETED");
+  check("nobody can attach tasks to someone else's import", await fails(as(db, B, `insert into public.tasks (name, date, import_id, external_id)
+    values ('x', '2026-11-20', $1, 'x')`, [imp])));
+  const link2 = await as(db, A, `select token from public.calendar_feeds`);  // made in the import checks above
+  await db.exec(`set role anon`);
+  const feed2 = (await db.query(`select public.calendar_feed($1) as f`, [link2.rows[0].token])).rows[0].f;
+  await db.exec(`reset role`);
+  check("the calendar link leaves imported tasks out", !feed2.tasks.some((t) => t.name.startsWith("HW 3")), JSON.stringify(feed2.tasks.map((t) => t.name)));
+  await as(db, A, `delete from public.calendar_imports where import_id = $1`, [imp]);
+  check("removing the import removes its tasks", (await as(db, A, `select * from public.tasks where external_id = 'hw3@canvas'`)).rows.length === 0);
+
+  // Feedback, weekly goals, focus sessions.
+  await as(db, A, `insert into public.ai_feedback (run_id, rating, comment) values ('run1', -1, 'wrong day')`);
+  check("one rating per answer (a second is refused; the app upserts)", await fails(as(db, A,
+    `insert into public.ai_feedback (run_id, rating) values ('run1', 1)`)));
+  check("ratings are only -1 or 1", await fails(as(db, A, `insert into public.ai_feedback (run_id, rating) values ('run2', 5)`)));
+  check("another user can't read someone's feedback", (await as(db, B, `select * from public.ai_feedback`)).rows.length === 0);
+  const goal = (await as(db, A, `insert into public.weekly_goals (activity, times, minutes) values ('Gym', 3, 60) returning days, active`)).rows[0];
+  check("a weekly goal defaults to any day, active", goal.days === "any" && goal.active === true);
+  check("a goal of 20 times a week is refused", await fails(as(db, A, `insert into public.weekly_goals (activity, times, minutes) values ('Gym', 20, 60)`)));
+  check("another user can't see the goals", (await as(db, B, `select * from public.weekly_goals`)).rows.length === 0);
+  const task = (await as(db, A, `insert into public.tasks (name, date) values ('Focus task', '2026-11-20') returning task_id`)).rows[0].task_id;
+  await as(db, A, `insert into public.focus_sessions (task_id, label, started_at, minutes) values ($1, 'Focus task', now(), 25)`, [task]);
+  check("nobody can log focus time on someone else's task", await fails(as(db, B,
+    `insert into public.focus_sessions (task_id, started_at, minutes) values ($1, now(), 25)`, [task])));
+  await as(db, A, `delete from public.tasks where task_id = $1`, [task]);
+  const kept = (await as(db, A, `select task_id, minutes from public.focus_sessions`)).rows;
+  check("deleting the task keeps the focus time, unlinked", kept.length === 1 && kept[0].task_id === null && kept[0].minutes === 25, JSON.stringify(kept));
+}
+
+// Delete my account (eighth migration): a fresh user with data everywhere deletes themselves.
+if (process.argv.length > 9) {
+  const D = "44444444-4444-4444-4444-4444444444dd";
+  await db.exec(`set role supabase_auth_admin`);
+  await db.exec(`insert into auth.users (id, email, raw_user_meta_data) values ('${D}', 'leaving@example.com', '{"first_name": "Lee"}')`);
+  await db.exec(`reset role`);
+  await as(db, D, `insert into public.calendar_events (name, start_date, start_time, end_date, end_time) values ('x', '2026-12-01', '09:00', '2026-12-01', '10:00')`);
+  await as(db, D, `insert into public.tasks (name, date) values ('x', '2026-12-01')`);
+  const conv = (await as(db, D, `insert into public.chat_conversations (title) values ('hi') returning conversation_id`)).rows[0].conversation_id;
+  await as(db, D, `insert into public.chat_messages (conversation_id, role, content) values ($1, 'user', 'hi')`, [conv]);
+  await as(db, D, `insert into public.weekly_goals (activity, times, minutes) values ('Gym', 2, 60)`);
+  const before = (await db.query(`select count(*)::int as n from public.users`)).rows[0].n;
+  check("signed-out visitors can't delete accounts", await fails(db.query(`set role anon; select public.delete_my_account()`)).then(async (r) => {
+    await db.exec(`reset role`); return r; }));
+  await as(db, D, `select public.delete_my_account()`);
+  const left = (await db.query(`select
+    (select count(*) from auth.users where id = '${D}')::int as login,
+    (select count(*) from public.users where user_id = '${D}')::int as profile,
+    (select count(*) from public.calendar_events where user_id = '${D}')::int as events,
+    (select count(*) from public.tasks where user_id = '${D}')::int as tasks,
+    (select count(*) from public.chat_messages where user_id = '${D}')::int as messages,
+    (select count(*) from public.weekly_goals where user_id = '${D}')::int as goals,
+    (select count(*) from public.users)::int as users`)).rows[0];
+  check("deleting my account removes the login and everything of mine", left.login + left.profile + left.events + left.tasks
+    + left.messages + left.goals === 0, JSON.stringify(left));
+  check("and nobody else's", left.users === before - 1);
+}
+
+// Reminders (ninth migration). The person's time zone is UTC, so "local" times are easy to build from now().
+if (process.argv.length > 10) {
+  const R = "55555555-5555-5555-5555-555555555555", Q = "66666666-6666-6666-6666-666666666666", P = "77777777-7777-7777-7777-777777777777";
+  await db.exec(`set role supabase_auth_admin`);
+  await db.exec(`insert into auth.users (id, email, raw_user_meta_data) values ('${R}', 'r@example.com', '{"timezone": "UTC"}'),
+    ('${Q}', 'q@example.com', '{"timezone": "UTC"}'), ('${P}', 'p@example.com', '{"timezone": "UTC"}')`);
+  await db.exec(`reset role`);
+  const local = (minutes) => { const d = new Date(Date.now() + minutes * 60000); return [d.toISOString().slice(0, 10), d.toISOString().slice(11, 19)]; };
+  const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
+  const days = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
+  const ev = async (user, name, minutes, rule = null, length = 60) => {
+    const [day, at] = local(minutes); const [endDay, endAt] = local(minutes + length);
+    await as(db, user, `insert into public.calendar_events (name, start_date, start_time, end_date, end_time, recurrence_rule)
+      values ($1, $2, $3, $4, $5, $6)`, [name, rule ? "2026-01-05" : day, at, rule ? "2026-01-05" : endDay, endAt, rule]);
+  };
+  const soon = new Date(Date.now() + 5 * 60000);
+  await ev(R, "Event in 10 min", 10);
+  await ev(R, "Event in 40 min", 40);
+  await ev(R, "Weekly class in 5 min", 5, `FREQ=WEEKLY;BYDAY=${days[soon.getUTCDay()]}`);
+  await ev(R, "Skipped class", 7, `FREQ=WEEKLY;BYDAY=${days[soon.getUTCDay()]};X-SKIP=${ymd(soon)}`);
+  await ev(R, "Ended class", 8, `FREQ=WEEKLY;BYDAY=${days[soon.getUTCDay()]};UNTIL=20260201`);
+  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  for (const [name, status] of [["HW 3", "NOT_STARTED"], ["Lab report", "IN_PROGRESS"], ["Done already", "COMPLETED"]]) {
+    await as(db, R, `insert into public.tasks (name, date, status) values ($1, $2, $3)`, [name, tomorrow, status]);
+  }
+  await as(db, R, `insert into public.reminder_settings (event_minutes, task_hour) values (15, 0)`);
+  await as(db, R, `insert into public.push_subscriptions (endpoint, p256dh, auth) values ('https://push.example/r1', 'key', 'auth')`);
+  // Q: reminders off. P: on, but no device.
+  await ev(Q, "Q event", 10); await as(db, Q, `insert into public.reminder_settings (enabled) values (false)`);
+  await as(db, Q, `insert into public.push_subscriptions (endpoint, p256dh, auth) values ('https://push.example/q1', 'key', 'auth')`);
+  await ev(P, "P event", 10); await as(db, P, `insert into public.reminder_settings (event_minutes) values (15)`);
+
+  check("signed-in users can't run the reminder collector", await fails(as(db, R, `select public.collect_reminders()`)));
+  const first = (await db.query(`select public.collect_reminders() as r`)).rows[0].r;
+  const titles = first.map((x) => x.title).sort();
+  check("due now: the event in 10 min, today's weekly class, tomorrow's open tasks", JSON.stringify(titles)
+    === JSON.stringify(["Due tomorrow", "Event in 10 min", "Weekly class in 5 min"]), JSON.stringify(titles));
+  const tasksNote = first.find((x) => x.title === "Due tomorrow");
+  check("tomorrow's tasks in one reminder, the done one left out", tasksNote && tasksNote.body === "HW 3, Lab report", tasksNote && tasksNote.body);
+  const evNote = first.find((x) => x.title === "Event in 10 min");
+  check("it says when the event starts", evNote && /^Starts at \d{1,2}:\d{2} (AM|PM) \(in (9|10) min\)$/.test(evNote.body), evNote && evNote.body);
+  check("each reminder goes to the person's device", first.every((x) => x.endpoint === "https://push.example/r1" && x.p256dh && x.auth));
+  check("nothing comes twice", (await db.query(`select public.collect_reminders() as r`)).rows[0].r.length === 0);
+  check("not for people with reminders off, or with no device", !JSON.stringify(first).includes("Q event") && !JSON.stringify(first).includes("P event"));
+
+  check("another user can't see someone's devices", (await as(db, Q, `select * from public.push_subscriptions where user_id = '${R}'`)).rows.length === 0);
+  check("the private bookkeeping isn't readable by users", await fails(as(db, R, `select * from private.sent_reminders`)));
+  await db.exec(`insert into private.app_secrets values ('reminders', '${"s".repeat(40)}')`);
+  await db.exec(`set role anon`);
+  const wrong = (await db.query(`select public.push_failed($1, $2) as n`, ["x".repeat(40), ["https://push.example/r1"]])).rows[0].n;
+  const right = (await db.query(`select public.push_failed($1, $2) as n`, ["s".repeat(40), ["https://push.example/r1"]])).rows[0].n;
+  await db.exec(`reset role`);
+  check("a gone device is removed only with the right secret", wrong === 0 && right === 1);
+}
+
+// Study groups (tenth migration). Three members in three time zones: Gail (Detroit, owner), Hal (Los Angeles), Ivy
+// (UTC, not sharing her busy times at first); Otto is in no group. T is tomorrow in Detroit.
+if (process.argv.length > 11) {
+  const G = "88888888-0000-0000-0000-000000000001", H = "88888888-0000-0000-0000-000000000002",
+    I = "88888888-0000-0000-0000-000000000003", O = "88888888-0000-0000-0000-000000000004";
+  await db.exec(`set role supabase_auth_admin`);
+  await db.exec(`insert into auth.users (id, email, raw_user_meta_data) values
+    ('${G}', 'g@example.com', '{"first_name": "Gail", "last_name": "Kim", "timezone": "America/Detroit"}'),
+    ('${H}', 'h@example.com', '{"first_name": "Hal", "timezone": "America/Los_Angeles"}'),
+    ('${I}', 'i@example.com', '{"timezone": "UTC"}'),
+    ('${O}', 'o@example.com', '{"first_name": "Otto", "timezone": "America/Detroit"}')`);
+  await db.exec(`reset role`);
+  const one = async (user, sql, params) => (await as(db, user, sql, params)).rows[0];
+  const error = async (promise) => { try { await promise; return ""; } catch (e) { return e.message; } };
+
+  // Repeating rules, read like the app.
+  const happens = async (rule, first, day) => (await db.query(`select public.event_happens_on($1, $2, $3) as h`, [rule, first, day])).rows[0].h;
+  check("every other day (DAILY;INTERVAL=2)", await happens("FREQ=DAILY;INTERVAL=2", "2026-12-01", "2026-12-05")
+    && !(await happens("FREQ=DAILY;INTERVAL=2", "2026-12-01", "2026-12-04")));
+  check("every other Tuesday (WEEKLY;INTERVAL=2;BYDAY=TU)", await happens("FREQ=WEEKLY;INTERVAL=2;BYDAY=TU", "2026-12-01", "2026-12-15")
+    && !(await happens("FREQ=WEEKLY;INTERVAL=2;BYDAY=TU", "2026-12-01", "2026-12-08")));
+  check("a weekly rule with no days repeats on its first weekday", await happens("FREQ=WEEKLY", "2026-12-02", "2026-12-16")
+    && !(await happens("FREQ=WEEKLY", "2026-12-02", "2026-12-17")));
+  check("COUNT=3: the first three times only", await happens("FREQ=WEEKLY;BYDAY=MO,WE;COUNT=3", "2026-11-30", "2026-12-07")
+    && !(await happens("FREQ=WEEKLY;BYDAY=MO,WE;COUNT=3", "2026-11-30", "2026-12-09")));
+  check("UNTIL and X-SKIP", !(await happens("FREQ=WEEKLY;BYDAY=TU;UNTIL=20261208", "2026-12-01", "2026-12-15"))
+    && !(await happens("FREQ=WEEKLY;BYDAY=TU;X-SKIP=20261208", "2026-12-01", "2026-12-08"))
+    && await happens("FREQ=WEEKLY;BYDAY=TU;X-SKIP=20261208", "2026-12-01", "2026-12-15"));
+  check("a rule it can't follow: the first day only", await happens("FREQ=MONTHLY", "2026-12-01", "2026-12-01")
+    && !(await happens("FREQ=MONTHLY", "2026-12-01", "2027-01-01")));
+
+  // Making and joining a group.
+  const group = await one(G, `select * from public.create_group('CSE 232 study group')`);
+  check("a new group has a 12-digit invite code", /^[0-9a-f]{12}$/.test(group.invite_code), group.invite_code);
+  const owner = await one(G, `select display_name, role from public.group_members`);
+  check("its maker is the owner, shown as first name and initial", owner.display_name === "Gail K." && owner.role === "owner", JSON.stringify(owner));
+  check("someone outside sees no group, members or sessions",
+    (await as(db, O, `select * from public.study_groups`)).rows.length === 0
+    && (await as(db, O, `select * from public.group_members`)).rows.length === 0);
+  const preview = await one(O, `select * from public.group_preview($1)`, [group.invite_code.toUpperCase() + " "]);
+  check("with the code, the invite shows the group's name and size", preview && preview.name === "CSE 232 study group" && preview.members === 1
+    && preview.joined === false, JSON.stringify(preview));
+  check("a wrong code shows nothing", (await as(db, O, `select * from public.group_preview('aaaaaaaaaaaa')`)).rows.length === 0);
+  await db.exec(`set role anon`);
+  check("signed-out visitors can't look up invites", await fails(db.query(`select * from public.group_preview($1)`, [group.invite_code])));
+  await db.exec(`reset role`);
+  const joined = await one(H, `select public.join_group($1) as g`, [group.invite_code]);
+  await as(db, H, `select public.join_group($1)`, [group.invite_code]);
+  await as(db, I, `select public.join_group($1)`, [group.invite_code]);
+  check("joining with the code (twice is fine)", joined.g === group.group_id
+    && (await as(db, H, `select * from public.group_members`)).rows.length === 3);
+  check("a wrong code says so", (await error(as(db, O, `select public.join_group('bbbbbbbbbbbb')`))).includes("doesn't match a group"));
+  check("nobody adds themselves directly", await fails(as(db, O, `insert into public.group_members (group_id, display_name) values ($1, 'x')`, [group.group_id])));
+  check("a member can't make themselves owner", await fails(as(db, H, `update public.group_members set role = 'owner' where user_id = '${H}'`)));
+  await as(db, I, `update public.group_members set share_busy = false, display_name = 'Ivy' where user_id = '${I}'`);
+  check("a member changes their own name and sharing", (await one(G, `select display_name, share_busy from public.group_members where user_id = '${I}'`)).share_busy === false);
+  check("but not someone else's", (await as(db, H, `update public.group_members set share_busy = false where user_id = '${G}'`)).affectedRows === 0);
+  check("only the owner renames the group", (await as(db, H, `update public.study_groups set name = 'Hal''s'`)).affectedRows === 0
+    && (await as(db, G, `update public.study_groups set name = 'CSE 232 crew'`)).affectedRows === 1);
+  check("only the owner makes a new invite link", await fails(as(db, H, `select public.reset_invite_code($1)`, [group.group_id])));
+  const fresh = (await one(G, `select public.reset_invite_code($1) as c`, [group.group_id])).c;
+  check("and then the old link stops working", fresh !== group.invite_code
+    && (await error(as(db, O, `select public.join_group($1)`, [group.invite_code]))).includes("doesn't match"));
+
+  // When is everyone free? Tomorrow in Detroit: Gail 23:00 the night before to 8:30, and 9-12; Hal's weekly class at
+  // 10-11 Los Angeles time (13-14 in Detroit); Ivy 15-17 Detroit time, saved in UTC, not counted until she shares.
+  const T = (await db.query(`select ((now() at time zone 'America/Detroit')::date + 1)::text as t`)).rows[0].t;
+  const before = (await db.query(`select ($1::date - 1)::text as d, ($1::date - 7)::text as w,
+    (array['SU','MO','TU','WE','TH','FR','SA'])[extract(dow from $1::date)::int + 1] as code`, [T])).rows[0];
+  await as(db, G, `insert into public.calendar_events (name, start_date, start_time, end_date, end_time) values
+    ('Late shift', $1, '23:00', $2, '08:30'), ('Lab', $2, '09:00', $2, '12:00')`, [before.d, T]);
+  await as(db, H, `insert into public.calendar_events (name, start_date, start_time, end_date, end_time, recurrence_rule)
+    values ('Physics', $1, '10:00', $1, '11:00', $2)`, [before.w, `FREQ=WEEKLY;BYDAY=${before.code}`]);
+  await as(db, I, `insert into public.calendar_events (name, start_date, start_time, end_date, end_time)
+    select 'Work', (s at time zone 'UTC')::date, (s at time zone 'UTC')::time, (e at time zone 'UTC')::date, (e at time zone 'UTC')::time
+    from (select ($1::date + time '15:00') at time zone 'America/Detroit' as s, ($1::date + time '17:00') at time zone 'America/Detroit' as e) x`, [T]);
+  const free = async (user, minutes = 60, day = T) => (await as(db, user, `select to_char(start_time, 'HH24:MI') || '-' || to_char(end_time, 'HH24:MI') as slot
+    from public.group_free_times($1, $2, 3) where day = $3::date order by starts_at`, [group.group_id, minutes, day])).rows.map((r) => r.slot).join(", ");
+  check("free for an hour: around Gail's lab and Hal's class (Ivy isn't sharing)", (await free(G)) === "12:00-13:00, 14:00-22:00", await free(G));
+  check("free for 30 minutes: also the half hour after Gail's night shift", (await free(G, 30)) === "08:30-09:00, 12:00-13:00, 14:00-22:00", await free(G, 30));
+  check("each person sees the times in their own time zone (Hal, Los Angeles)", (await free(H)) === "09:00-10:00, 11:00-22:00", await free(H));
+  await as(db, I, `update public.group_members set share_busy = true where user_id = '${I}'`);
+  check("once Ivy shares, her work counts too", (await free(G)) === "12:00-13:00, 14:00-15:00, 17:00-22:00", await free(G));
+  const columns = Object.keys((await as(db, G, `select * from public.group_free_times($1)`, [group.group_id])).rows[0] ?? {}).sort().join(",");
+  check("only free times come back, never anyone's events", columns === "day,end_time,ends_at,start_time,starts_at", columns);
+  check("nothing in the past", (await as(db, G, `select count(*)::int as n from public.group_free_times($1) where starts_at < now()`, [group.group_id])).rows[0].n === 0);
+  check("someone outside the group can't ask", await fails(as(db, O, `select * from public.group_free_times($1)`, [group.group_id])));
+  check("5 minutes is too short to ask for", await fails(as(db, G, `select * from public.group_free_times($1, 5)`, [group.group_id])));
+
+  // Sessions: Hal (Los Angeles) plans 11-1 his time, which is 2-4 PM in Detroit.
+  const session = await one(H, `select * from public.save_group_session($1, 'Exam review', $2, '11:00', '13:00', 'Library 3rd floor')`, [group.group_id, T]);
+  const copyOf = async (user) => one(user, `select name, start_date::text as d, to_char(start_time, 'HH24:MI') as s, to_char(end_time, 'HH24:MI') as e,
+    changeable from public.calendar_events where group_session_id = $1`, [session.session_id]);
+  const halCopy = await copyOf(H);
+  check("the organizer's calendar gets it, fixed, in their time", halCopy && halCopy.s === "11:00" && halCopy.e === "13:00" && halCopy.changeable === false, JSON.stringify(halCopy));
+  check("others don't have it until they say they're going", !(await copyOf(G)));
+  const first = (await one(G, `select public.join_group_session($1) as e`, [session.session_id])).e;
+  const again = (await one(G, `select public.join_group_session($1) as e`, [session.session_id])).e;
+  const gailCopy = await copyOf(G);
+  check("going puts it on my calendar in my time zone (2-4 PM Detroit), once", first === again && gailCopy.d === T && gailCopy.s === "14:00"
+    && gailCopy.e === "16:00", JSON.stringify(gailCopy));
+  check("members see who's going", (await as(db, I, `select * from public.group_going($1)`, [group.group_id])).rows.length === 2);
+  check("outsiders can't see who's going or join the session", (await as(db, O, `select * from public.group_going($1)`, [group.group_id])).rows.length === 0
+    && await fails(as(db, O, `select public.join_group_session($1)`, [session.session_id])));
+  check("nor link their own event to it to read it", await fails(as(db, O, `insert into public.calendar_events (name, start_date, start_time, end_date, end_time,
+    group_session_id) values ('x', $1, '09:00', $1, '10:00', $2)`, [T, session.session_id])));
+  await as(db, H, `select public.save_group_session($1, 'Exam review (moved)', $2, '12:00', '14:00', '', $3)`, [group.group_id, T, session.session_id]);
+  const moved = await copyOf(G);
+  check("when the session moves, every copy follows", moved.name === "Exam review (moved)" && moved.s === "15:00" && moved.e === "17:00"
+    && (await copyOf(H)).s === "12:00", JSON.stringify(moved));
+  check("a member who didn't plan it can't change it", (await error(as(db, I, `select public.save_group_session($1, 'Mine', $2, '09:00', '10:00', '', $3)`,
+    [group.group_id, T, session.session_id]))).includes("Only who planned it"));
+  check("nor cancel it", (await as(db, I, `delete from public.group_sessions where session_id = $1`, [session.session_id])).affectedRows === 0);
+  const late = await one(G, `select starts_at, ends_at from public.save_group_session($1, 'Late night', $2, '23:00', '01:00')`, [group.group_id, T]);
+  check("an end before the start is the next day", new Date(late.ends_at) - new Date(late.starts_at) === 2 * 3600000);
+  check("a time that's over can't be planned", (await error(as(db, G, `select public.save_group_session($1, 'Old', '2020-01-01', '09:00', '10:00')`,
+    [group.group_id]))).includes("already over"));
+  check("a session needs a name", await fails(as(db, G, `select public.save_group_session($1, '  ', $2, '09:00', '10:00')`, [group.group_id, T])));
+  check("an outsider can't plan one", await fails(as(db, O, `select public.save_group_session($1, 'x', $2, '09:00', '10:00')`, [group.group_id, T])));
+
+  // The other members hear about a new session (push), once; not the one who planned it.
+  for (const [user, endpoint] of [[G, "https://push.example/g"], [H, "https://push.example/h"]]) {
+    await as(db, user, `insert into public.reminder_settings (event_minutes) values (15)`);
+    await as(db, user, `insert into public.push_subscriptions (endpoint, p256dh, auth) values ($1, 'key', 'auth')`, [endpoint]);
+  }
+  const news = (await db.query(`select public.collect_reminders() as r`)).rows[0].r.filter((x) => x.tag.startsWith("group|"));
+  const toGail = news.filter((x) => x.endpoint === "https://push.example/g");
+  check("a new session is announced to the others", toGail.some((x) => x.title === "New session · CSE 232 crew" && x.body.startsWith("Exam review (moved) · ")
+    && x.url === "/#/groups"), JSON.stringify(news));
+  check("not to the one who planned it", !news.some((x) => x.endpoint === "https://push.example/h" && x.tag === `group|${session.session_id}`));
+  check("and only once", (await db.query(`select public.collect_reminders() as r`)).rows[0].r.filter((x) => x.tag.startsWith("group|")).length === 0);
+
+  // Leaving: Ivy's copy of the coming session goes; her copy of a past one stays, unlinked.
+  await as(db, I, `select public.join_group_session($1)`, [session.session_id]);
+  const past = (await db.query(`insert into public.group_sessions (group_id, created_by, name, starts_at, ends_at)
+    values ($1, $2, 'Last week', now() - interval '7 days', now() - interval '7 days' + interval '1 hour') returning session_id`, [group.group_id, G])).rows[0].session_id;
+  await as(db, I, `select public.join_group_session($1)`, [past]);
+  await as(db, I, `delete from public.group_members where user_id = '${I}'`);
+  const ivyLeft = (await as(db, I, `select name, group_session_id from public.calendar_events where name in ('Exam review (moved)', 'Last week')`)).rows;
+  check("leaving takes the coming sessions off my calendar, keeps the past ones", ivyLeft.length === 1 && ivyLeft[0].name === "Last week"
+    && ivyLeft[0].group_session_id === null, JSON.stringify(ivyLeft));
+  check("and the group is gone for me", (await as(db, I, `select * from public.study_groups`)).rows.length === 0);
+
+  // The owner leaves: Hal (who joined next) owns it now. Cancelling takes it off everyone's calendar.
+  await as(db, G, `delete from public.group_members where user_id = '${G}'`);
+  check("an owner who leaves hands the group to who joined first", (await one(H, `select role from public.group_members where user_id = '${H}'`)).role === "owner");
+  check("their coming sessions leave their calendar too", !(await copyOf(G)));
+  await as(db, H, `delete from public.group_sessions where session_id = $1`, [session.session_id]);
+  check("a cancelled session leaves everyone's calendar", !(await copyOf(H)));
+  await as(db, H, `delete from public.group_members where user_id = '${H}'`);
+  check("the last one out closes the group", (await db.query(`select count(*)::int as n from public.study_groups where group_id = $1`, [group.group_id])).rows[0].n === 0);
+
+  // A full group; deleting a group; an owner who deletes their account.
+  const big = await one(O, `select * from public.create_group('Big lecture')`);
+  await db.exec(`set role supabase_auth_admin`);
+  await db.exec(`insert into auth.users (id, email) select ('99999999-0000-0000-0000-' || lpad(g::text, 12, '0'))::uuid, 'm' || g || '@example.com'
+    from generate_series(1, 29) g`);
+  await db.exec(`reset role`);
+  await db.query(`insert into public.group_members (group_id, user_id, display_name)
+    select $1, ('99999999-0000-0000-0000-' || lpad(g::text, 12, '0'))::uuid, 'M' from generate_series(1, 29) g`, [big.group_id]);
+  check("a group holds 30 people", (await error(as(db, G, `select public.join_group($1)`, [big.invite_code]))).includes("full"));
+  const doomed = await one(G, `select * from public.create_group('Short-lived')`);
+  await as(db, H, `select public.join_group($1)`, [doomed.invite_code]);
+  const s2 = await one(G, `select * from public.save_group_session($1, 'Soon', $2, '10:00', '11:00')`, [doomed.group_id, T]);
+  await as(db, H, `select public.join_group_session($1)`, [s2.session_id]);
+  check("only the owner deletes the group", (await as(db, H, `delete from public.study_groups where group_id = $1`, [doomed.group_id])).affectedRows === 0);
+  await as(db, G, `delete from public.study_groups where group_id = $1`, [doomed.group_id]);
+  check("deleting it takes its coming sessions off everyone's calendar", (await db.query(`select count(*)::int as n from public.calendar_events
+    where name = 'Soon'`)).rows[0].n === 0);
+  const kept = await one(G, `select * from public.create_group('Kept')`);
+  await as(db, H, `select public.join_group($1)`, [kept.invite_code]);
+  await as(db, G, `select public.delete_my_account()`);
+  check("an owner who deletes their account leaves the group to the others", (await one(H, `select role from public.group_members
+    where group_id = ${kept.group_id}`)).role === "owner");
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nAll checks passed");

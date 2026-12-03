@@ -1,0 +1,73 @@
+# Every test, on every push and pull request. Nothing here needs a secret: the AI tests use fakes (no model, no
+# Supabase), the database tests run every migration in a throwaway Postgres (PGlite), and the website's browser tests
+# use a fake database and a fake AI (Front-end/e2e/).
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ai:
+    name: AI (Python)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run pytest -q
+        env:
+          MEMORY: "off"
+          VOICE: "off"
+
+  database:
+    name: Database (migrations and calendar link)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: supabase/tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: supabase/tests/package-lock.json
+      - run: npm ci
+      - run: npm test
+
+  website:
+    name: Website (lint, build, browser tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Front-end
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Front-end/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+        env:
+          VITE_SUPABASE_URL: https://fake.supabase.co
+          VITE_SUPABASE_ANON_KEY: fake-anon
+          VITE_AI_API_URL: https://fake-ai.test
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e

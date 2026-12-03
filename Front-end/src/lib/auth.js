@@ -5,6 +5,7 @@ import { supabase } from "./supabase";
 
 export const GOOGLE_PENDING = "google-sign-up"; // sign-up answers waiting for a Google sign-in (lib/onboarding.js)
 const RETURN_KEY = "steady.returnTo";
+const INVITE_KEY = "steady.invite";
 
 const siteAddress = () => window.location.origin + import.meta.env.BASE_URL;
 
@@ -55,6 +56,27 @@ export function takeReturnTo() {
     const page = sessionStorage.getItem(RETURN_KEY);
     sessionStorage.removeItem(RETURN_KEY);
     return page;
+  } catch {
+    return null;
+  }
+}
+
+// A study group's invite link opened while signed out (#/groups?join=...): kept through log-in or sign-up (also a
+// Google round trip, so localStorage), then opened again. Only that shape of link is kept.
+export function keepInviteForLogin(hash) {
+  if (!/^#\/groups\?join=[0-9a-fA-F]{12}$/.test(hash)) return;
+  try {
+    localStorage.setItem(INVITE_KEY, JSON.stringify({ hash, at: Date.now() }));
+  } catch {
+    // storage blocked: they open the link again after logging in
+  }
+}
+
+export function takeInvite() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(INVITE_KEY) ?? "null");
+    localStorage.removeItem(INVITE_KEY);
+    return saved && Date.now() - saved.at < 24 * 3600 * 1000 ? saved.hash : null; // a day old at most
   } catch {
     return null;
   }

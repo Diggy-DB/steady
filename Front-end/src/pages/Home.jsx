@@ -8,8 +8,10 @@ import SuggestionCard from "../components/home/SuggestionCard";
 import DaySheet from "../components/home/DaySheet";
 import { AddEventDialog, EventDialog, JournalView, TaskList, Timeline, eventsOn, sortSuggestions } from "../components/home/Day";
 import ChatWidget from "../components/ChatWidget";
+import FocusTimer from "../components/FocusTimer";
+import PlanWeek from "../components/home/PlanWeek";
 import { ai } from "../lib/ai";
-import { dateString } from "../lib/data";
+import { dateString, loadFocusTotals } from "../lib/data";
 import { suggestionDay } from "../lib/suggestions";
 import { useIsPhone } from "../lib/useIsPhone";
 
@@ -30,6 +32,17 @@ function Home({
   const [chatRequest, setChatRequest] = useState(null);
   const [answers, setAnswers] = useState({}); // suggestion id -> {status, error, answering, suggestion}
   const [showAll, setShowAll] = useState(false);
+  // Minutes focused per task (the focus timer), shown on each task; read again after a session is saved.
+  const [focused, setFocused] = useState({});
+  const [focusSaves, setFocusSaves] = useState(0);
+  useEffect(() => {
+    loadFocusTotals(data.tasks.map((t) => t.task_id)).then(setFocused).catch(() => setFocused({}));
+  }, [data.tasks, focusSaves]);
+  const taskHandlers = { ...handlers, focused };
+  const planned = () => {
+    onSuggestionsChanged();
+    reload();
+  };
   const phone = useIsPhone();
 
   // A new month: select today if it's in it, otherwise the 1st.
@@ -78,12 +91,18 @@ function Home({
       className="slam slam-2" />
   );
   const chat = (
-    <ChatWidget events={data.events} request={chatRequest} onCalendarChanged={reload} onSuggestionsMade={onSuggestionsChanged} />
+    <>
+      <ChatWidget events={data.events} request={chatRequest} onCalendarChanged={reload} onSuggestionsMade={onSuggestionsChanged} />
+      <FocusTimer onSaved={() => setFocusSaves((n) => n + 1)} />
+    </>
   );
   const dialogs = (
     <>
       {addingEvent && <AddEventDialog date={selectedDate} onAdd={handlers.onAddEvent} onClose={() => setAddingEvent(false)} />}
-      {openEvent && <EventDialog event={openEvent} onDelete={handlers.onDeleteEvent} onClose={() => setOpenEvent(null)} />}
+      {openEvent && (
+        <EventDialog event={openEvent} original={data.events.find((e) => e.event_id === openEvent.event_id) ?? openEvent}
+          onDelete={handlers.onDeleteEvent} onUpdate={handlers.onUpdateEvent} onClose={() => setOpenEvent(null)} />
+      )}
     </>
   );
   const banner = profileBanner && (
@@ -117,10 +136,11 @@ function Home({
           </div>
           <button type="button" className="btn full" onClick={() => setSheetOpen(true)}>Open this day →</button>
         </Box>
+        <Box className="day-card slam slam-3"><PlanWeek onPlanned={planned} /></Box>
         {sheetOpen && (
           <DaySheet date={selectedDate} title={dayTitle} events={data.events} tasks={data.tasks} journals={data.journals}
             suggestions={pending.filter((s) => s.status === "PENDING" || answers[s.suggestion_id])} onAnswer={answer}
-            onOpenEvent={setOpenEvent} onAddEvent={() => setAddingEvent(true)} handlers={handlers} onClose={() => setSheetOpen(false)} />
+            onOpenEvent={setOpenEvent} onAddEvent={() => setAddingEvent(true)} handlers={taskHandlers} onClose={() => setSheetOpen(false)} />
         )}
         {dialogs}
         {chat}
@@ -153,6 +173,7 @@ function Home({
         <Card title="AI suggestions" color="purple" icon={<Sparkle />} className="slam slam-3"
           actions={<span className="count-badge" aria-label={`${waiting} waiting`}>{waiting}</span>}>
           <p className="note"><Lock /> Nothing changes until you accept.</p>
+          <PlanWeek onPlanned={planned} />
           {list.length === 0 ? (
             <p className="empty">No suggestions right now. Ask Steady in the chat to plan something.</p>
           ) : (
@@ -177,7 +198,7 @@ function Home({
         <div className="stack">
           <Card title="Tasks" color="green" className="slam slam-5"
             actions={<button type="button" className="btn small surface" onClick={() => setAddingTask(true)}><Plus width={16} height={16} /> Task</button>}>
-            <TaskList date={selectedDate} tasks={data.tasks} adding={addingTask} setAdding={setAddingTask} {...handlers} />
+            <TaskList date={selectedDate} tasks={data.tasks} adding={addingTask} setAdding={setAddingTask} {...taskHandlers} />
           </Card>
           <Box className="with-header journal-card slam slam-5" aria-labelledby="journal-title">
             <div className="card-header">

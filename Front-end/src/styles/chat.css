@@ -40,3 +40,30 @@
 .rec-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--red); flex: none; animation: blink 1s steps(2) infinite; }
 .mic-btn.recording { background: var(--red); color: var(--now-ink); }
 @media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+
+/* Chat history */
+.chat-head-actions { display: flex; gap: 6px; flex: none; }
+.chat-head-actions .icon-btn { width: 38px; height: 38px; }
+.chat-head-actions .icon-btn svg { width: 19px; height: 19px; }
+.chat-panel .card-header h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-history { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.history-list li { display: flex; gap: 8px; align-items: stretch; }
+.history-item { flex: 1; min-width: 0; text-align: left; border: 2.5px solid var(--line); border-radius: 12px;
+  background: var(--surface); color: var(--ink); padding: 8px 12px; display: flex; flex-direction: column; gap: 2px; cursor: pointer; font: inherit; }
+.history-item:hover, .history-item:focus-visible { box-shadow: 3px 3px 0 var(--sh); transform: translate(-1px, -1px); }
+.history-item .t { font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-item .m { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--muted); }
+.history-list li.current .history-item { border-width: 3px; box-shadow: 3px 3px 0 var(--sh); }
+.history-list .icon-btn { width: 44px; height: auto; min-height: 44px; }
+
+/* Under an answer: read aloud, 👍 / 👎 */
+.msg-actions { display: flex; gap: 6px; }
+.msg-act { width: 32px; height: 32px; border: 2px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink);
+  display: grid; place-items: center; cursor: pointer; padding: 0; }
+.msg-act svg { width: 16px; height: 16px; }
+.msg-act.on { background: var(--yellow); color: var(--on); }
+.msg-act:focus-visible { outline: 3px solid var(--line); outline-offset: 2px; }
+.msg-comment { display: flex; gap: 6px; width: 100%; }
+.msg-comment .inp { flex: 1; min-width: 0; height: 36px; font-size: 14px; }
+.msg-thanks { margin: 0; font-size: 12px; font-weight: 700; color: var(--muted); }

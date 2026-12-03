@@ -8,6 +8,9 @@ import { ArrowLeft, Brain, Calendar, Check, Lock, LogOut, Moon, Plus, Sun } from
 import { CommitmentForm, CommitmentRow, PriorityPicker, TimezoneSelect, WorkTimeChoice } from "../components/profile";
 import MemoryPanel from "../components/MemoryPanel";
 import CalendarApps from "../components/CalendarApps";
+import WeeklyGoals from "../components/WeeklyGoals";
+import YourData from "../components/YourData";
+import Reminders from "../components/Reminders";
 
 // Settings: everything Steady knows about the user. Profile fields save together from the save bar (the same
 // single profile update as before); fixed commitments are calendar rows, added and removed straight away;
@@ -184,8 +187,20 @@ function Settings({ profile, email, onSaved, onCalendarChanged }) {
             hint="For example, what motivates you to study. Used to personalize feedback." />
         </Card>
 
+        <Card title="Reminders" color="yellow" icon={<Calendar />} className="slam slam-4" bodyClass="cal-body" id="reminders">
+          <Reminders />
+        </Card>
+
+        <Card title="Weekly goals" color="green" icon={<Check />} className="slam slam-4" bodyClass="cal-body" id="weekly-goals">
+          <WeeklyGoals />
+        </Card>
+
         <Card title="Calendar apps" color="blue" icon={<Calendar />} className="slam slam-4" bodyClass="cal-body" id="calendar-apps">
           <CalendarApps userId={profile.user_id} onCalendarChanged={onCalendarChanged} />
+        </Card>
+
+        <Card title="Your data" color="pink" icon={<Lock />} className="slam slam-4" bodyClass="cal-body" id="your-data">
+          <YourData />
         </Card>
 
         <Card title="Appearance & account" color="green" className="slam slam-4">

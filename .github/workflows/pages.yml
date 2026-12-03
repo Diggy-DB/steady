@@ -58,6 +58,7 @@ jobs:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
           VITE_AI_API_URL: ${{ vars.VITE_AI_API_URL }}
+          VITE_VAPID_PUBLIC_KEY: ${{ vars.VITE_VAPID_PUBLIC_KEY }}  # optional: reminders (push); public by design
       - run: cp dist/index.html dist/404.html  # any unknown path opens the app instead of GitHub's 404
       - uses: actions/upload-pages-artifact@v3
         with:

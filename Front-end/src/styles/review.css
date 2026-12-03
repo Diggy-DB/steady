@@ -1,0 +1,37 @@
+/* Weekly review (#/review). One chart color, checked with the dataviz validator: light #2a78d6 on white and dark
+   #3987e5 on black both pass the lightness, chroma and 3:1 contrast checks (the UI's pale --blue doesn't, in light). */
+:root { --chart: #2a78d6; }
+[data-theme="dark"] { --chart: #3987e5; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --chart: #3987e5; } }
+
+.review { display: flex; flex-direction: column; gap: 18px; padding-bottom: 120px; }
+.review-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.review-title h1 { margin: 0; font-size: 28px; font-weight: 900; text-transform: uppercase; flex: 1; min-width: 180px; }
+.week-nav { display: flex; align-items: center; gap: 8px; }
+.week-label { min-width: 120px; text-align: center; font-weight: 800; }
+
+.stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 14px; }
+.stat-tile { padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.stat-label { font-size: 12px; font-weight: 900; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.stat-value { font-size: 26px; font-weight: 900; color: var(--ink); line-height: 1.1; }
+.stat-sub { font-size: 13px; font-weight: 600; color: var(--ink2); overflow-wrap: anywhere; }
+.dots { display: inline-flex; gap: 6px; margin-top: 2px; }
+.dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line); background: var(--surface); }
+.dot.on { background: var(--chart); }
+
+.review-card .card-header { justify-content: space-between; }
+.review-card .card-body { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.hbars { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.hbars li { display: grid; grid-template-columns: minmax(80px, 160px) 1fr auto; align-items: center; gap: 10px; }
+.hbar-label { font-weight: 800; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.hbar-track { height: 18px; display: block; }
+.hbar { display: block; height: 100%; min-width: 4px; background: var(--chart); border-radius: 0 4px 4px 0; }
+.hbar-value { font-size: 13px; font-weight: 700; color: var(--ink2); white-space: nowrap; }
+.vbars { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; height: 180px; align-items: end;
+  border-bottom: 2px solid color-mix(in srgb, var(--line) 35%, transparent); padding-bottom: 4px; }
+.vbar-col { height: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px; outline-offset: 3px; }
+.vbar-col:focus-visible { outline: 3px solid var(--line); }
+.vbar-track { flex: 1; width: 60%; max-width: 44px; display: flex; align-items: flex-end; }
+.vbar { display: block; width: 100%; background: var(--chart); border-radius: 4px 4px 0 0; min-height: 0; }
+.vbar-day { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--muted); }
+@media (max-width: 520px) { .hbars li { grid-template-columns: 90px 1fr auto; } }

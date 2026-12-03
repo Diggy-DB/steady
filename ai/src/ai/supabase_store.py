@@ -157,6 +157,9 @@ class SupabaseStore:
         response.raise_for_status()
         return response.json()
 
+    def weekly_goals(self, user_id: str) -> list[dict]:
+        return self._get("weekly_goals", [("user_id", f"eq.{user_id}"), ("active", "is.true"), ("order", "created_at.asc")])
+
     # ---- Imported calendars (calendar_import.py): rows the sync owns, tagged with import_id ----
 
     def calendar_imports(self, user_id: str) -> list[dict]:
@@ -186,6 +189,27 @@ class SupabaseStore:
             ids = ",".join(str(int(e)) for e in event_ids[i:i + 200])
             self._delete("calendar_events", [("user_id", f"eq.{user_id}"), ("import_id", f"eq.{import_id}"),
                                              ("event_id", f"in.({ids})")])
+
+    def imported_tasks(self, user_id: str, import_id: int, first_day: date) -> list[dict]:
+        return self._get("tasks", [("user_id", f"eq.{user_id}"), ("import_id", f"eq.{import_id}"),
+                                   ("date", f"gte.{first_day.isoformat()}")])
+
+    def save_imported_tasks(self, user_id: str, import_id: int, rows: list[dict]) -> None:
+        """Add or update due dates by (import_id, external_id). The status isn't sent, so a task the user marked done
+        stays done; new ones start NOT_STARTED. changeable false: the AI never suggests deleting them."""
+        extra = {"user_id": user_id, "import_id": import_id, "changeable": False, "created_by": "USER"}
+        for i in range(0, len(rows), 500):
+            response = self.client.post(
+                "/tasks", params=[("on_conflict", "import_id,external_id")],
+                json=[{**extra, **row} for row in rows[i:i + 500]],
+                headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+            )
+            response.raise_for_status()
+
+    def delete_imported_tasks(self, user_id: str, import_id: int, task_ids: list[int]) -> None:
+        for i in range(0, len(task_ids), 200):
+            ids = ",".join(str(int(t)) for t in task_ids[i:i + 200])
+            self._delete("tasks", [("user_id", f"eq.{user_id}"), ("import_id", f"eq.{import_id}"), ("task_id", f"in.({ids})")])
 
     def finish_calendar_sync(self, user_id: str, import_id: int, when: datetime, error: str | None = None) -> None:
         body = {"last_checked_at": when.isoformat(), "last_error": error}

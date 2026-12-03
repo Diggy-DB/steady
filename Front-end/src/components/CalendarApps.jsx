@@ -150,7 +150,8 @@ function CalendarApps({ userId, onCalendarChanged = () => {} }) {
       <div className="cal-part">
         <h3 className="cal-h">Import a calendar</h3>
         <p>
-          See your Google, Apple or Outlook calendar in Steady. The AI plans around those events and never moves them;
+          See your Google, Apple, Outlook, D2L or Canvas calendar in Steady (due dates come in as tasks). The AI plans
+          around those events and never moves them;
           change them in the calendar they come from, and Steady follows (it checks every hour while you use it).
         </p>
         {imports === undefined ? (
@@ -196,6 +197,13 @@ function CalendarApps({ userId, onCalendarChanged = () => {} }) {
             <li>
               <strong>Outlook</strong>: Settings › Calendar › Shared calendars › <em>Publish a calendar</em> (can view
               all details) › copy the ICS link.
+            </li>
+            <li>
+              <strong>D2L (MSU)</strong>: in a course or on the homepage, open <em>Calendar</em> › <em>Subscribe</em> ›
+              copy the link. Due dates come in as tasks you can tick off; class times as events.
+            </li>
+            <li>
+              <strong>Canvas</strong>: <em>Calendar</em> › <em>Calendar Feed</em> (bottom right) › copy the link.
             </li>
           </ul>
           <p className="hint">Keep the address to yourself: anyone who has it can see that calendar.</p>
