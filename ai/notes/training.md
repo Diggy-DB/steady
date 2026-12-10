@@ -363,6 +363,14 @@ Files: `evals/2026-12-10-1419-vllm-qwen3.5-4b-base.jsonl`, `evals/2026-12-10-152
 `evals/2026-12-10-syllabus-import-vllm-{base,selfrft-round4}.json`. The adapter, training examples and logs are in
 `steady-results.tar.gz` (121 MB; not for git).
 
+On the Mac (same day): Ollama's own import of the merged model needs ~21 GB free (the upload, a 16-bit copy twice,
+and the 4-bit result), more than the Mac had. Built instead with llama.cpp b10280: `convert_hf_to_gguf.py --outtype
+f16`, then `llama-quantize ... Q4_K_M`, then rewritten with the metadata and the 426-tensor list of Ollama's own
+qwen3.5:4b file (llama.cpp adds the next-token layer as block 32, which Ollama's file leaves out; the 177 float32
+tensors came out identical), plus qwen3.5:4b's picture reader: `steady-planner-r4` in Ollama. On the laptop it passed
+42 of the first 44 hand-written cases before the test was stopped; the original wasn't run alongside, so the Mac
+kept the original model for the showcase.
+
 Takeaway: once the tools do the counting, the model's own best tries add speed but no measurable accuracy. Next: the
 depends fixes in the table above, then full fine-tuning (`TRAIN_MODE=both` on an 80 GB GPU) or a stronger teacher
 for plan, lookup and journal.
