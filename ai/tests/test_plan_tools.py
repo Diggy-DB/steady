@@ -141,6 +141,27 @@ def test_due_tonight_may_use_the_late_evening_when_the_user_says_so():
     assert (start.hour, end.hour) == (21, 23) and result["fits"] is False  # 9 PM to 11:45 PM: as much as there is
 
 
+@pytest.mark.parametrize("asked,today_only", [
+    ("I need about 7 hours today for my essay. Can you fit it all in?", True),
+    ("Can I get 7 hours of work on my essay done tonight?", True),
+    ("I need 7 hours for my essay, due Thursday. Can I start today?", False),  # names Thursday too
+    ("I need 7 hours today and tomorrow for my essay.", False),
+    ("Plan 7 hours for my essay this week, starting today.", False),
+    ("I need 7 hours for my essay.", False),  # no day named: plan up to the deadline
+])
+def test_work_asked_for_today_is_planned_today_only(asked, today_only):
+    """Dec 7: asked for 11 hours "today" on a task due Friday, the 4B let plan_work fill Wednesday to Friday and said
+    "all 11 hours can fit today across multiple days"."""
+    ctx = context(asked=asked)
+    result = plan_work(ctx, "Essay", 7, "2026-10-08 23:59")
+    if today_only:
+        assert result["fits"] is False and result["planned"] == "1 h"  # 9-10 PM is all of tonight
+        assert all(s.date() == NOW.date() for s, _, _ in spans(ctx))
+        assert "end of today (the user asked about today; it's due Thursday" in result["note"]
+    else:
+        assert result["fits"] is True and len({s.date() for s, _, _ in spans(ctx)}) >= 2
+
+
 def test_no_free_time_at_all_is_said_plainly():
     ctx = context()
     result = plan_work(ctx, "Quiz prep", 1, "2026-10-05 19:15")
@@ -320,7 +341,7 @@ def test_tomorrow_means_tomorrow_and_the_clash_is_reported():
     from ai.planning import propose_move_event
 
     ctx = eval_context("priya", "2026-12-07 09:00", "Move Sunday's family call to tomorrow at 8 PM.")
-    with pytest.raises(ToolError, match=r"isn't a day the user named \(tomorrow = Tuesday, December 8"):
+    with pytest.raises(ToolError, match=r"\(2026-12-14\) isn't a day the user named \(tomorrow = Tuesday, December 8 = 2026-12-08,"):
         propose_move_event(ctx, "p14", "2026-12-14 20:00", reason="x")  # the 4B's pick: next Monday
     with pytest.raises(ToolError, match="overlaps .*tell them it clashes"):
         propose_move_event(ctx, "p14", "2026-12-08 20:00", reason="x")  # the real tomorrow: the CSE final
@@ -345,3 +366,71 @@ def test_the_freed_time_is_spelled_out_only_when_the_user_wants_to_use_it():
     reuse = propose_move_event(context(asked="Move tonight's study session to Wednesday at 8 PM and use its time for "
                                              "my MTH problem set."), "e2", "2026-10-07 20:00", reason="x")["summary"]
     assert "start '2026-10-05 19:00'" not in plain and "start '2026-10-05 19:00' and end '2026-10-05 21:00'" in reuse
+
+
+# ---- Depends (Dec 7 local run): the right week, and the freed time used without asking first ----
+
+def test_a_lookup_that_misses_the_days_the_user_named_says_so():
+    from ai.planning import get_schedule_for_model
+
+    asked = "Move my gym on Tuesday to Thursday at 8 PM."  # Monday Oct 5: Tuesday = Oct 6, Thursday = Oct 8
+    wrong_week = get_schedule_for_model(context(asked=asked), "2026-10-12", "2026-10-15")
+    assert wrong_week["days_not_looked_up"].startswith(
+        "The user named Tuesday = Tuesday, October 6 = 2026-10-06, Thursday = Thursday, October 8 = 2026-10-08")
+    half = get_schedule_for_model(context(asked=asked), "2026-10-06", "2026-10-06")
+    assert "Thursday = Thursday, October 8 = 2026-10-08" in half["days_not_looked_up"] and "Tuesday" not in half["days_not_looked_up"]
+    assert "days_not_looked_up" not in get_schedule_for_model(context(asked=asked), "2026-10-06", "2026-10-08")
+    assert "days_not_looked_up" not in get_schedule_for_model(context(asked="Move my gym to next Tuesday."), "2026-10-12", "2026-10-15")
+    assert "days_not_looked_up" not in get_schedule_for_model(context(), "2026-10-12", "2026-10-15")  # no question
+    # today's weekday may mean today or a week from today: either counts as looked up
+    assert "days_not_looked_up" not in get_schedule_for_model(context(asked="Anything on Monday?"), "2026-10-12", "2026-10-12")
+
+
+def test_a_move_meant_to_free_time_for_work_needs_that_work_planned_too():
+    from ai.planning import propose_move_event, unplanned_parts
+
+    question = "Move my gym on Tuesday to Thursday at 8 PM, and use the time it frees up for my MTH problem set."
+    ctx = context(asked=question)
+    assert unplanned_parts(ctx, question) == []  # nothing made yet: no reminder
+    propose_move_event(ctx, "e4", "2026-10-08 20:00", reason="x")
+    [missing] = unplanned_parts(ctx, question)
+    assert missing.startswith("what the user wants in the time moving Gym frees, Tuesday, October 6, 6:00 PM – 7:00 PM")
+    assert "start '2026-10-06 18:00' and end '2026-10-06 19:00'" in missing and "don't ask first" in missing
+    propose_new_event(ctx, "MTH problem set", "2026-10-07 18:00", "2026-10-07 19:00", "Elsewhere.")
+    assert len(unplanned_parts(ctx, question)) == 1  # planned, but not in the freed time (Dec 8)
+    propose_new_event(ctx, "MTH problem set part 2", "2026-10-06 18:00", "2026-10-06 19:00", "Freed by the move.")
+    assert unplanned_parts(ctx, question) == []
+    plain = context(asked="Move my gym on Tuesday to Thursday at 8 PM.")
+    propose_move_event(plain, "e4", "2026-10-08 20:00", reason="x")
+    assert unplanned_parts(plain, "Move my gym on Tuesday to Thursday at 8 PM.") == []
+
+
+def test_use_a_named_day_counts_as_using_the_freed_time():
+    from ai.planning import FREED_WORDS
+
+    assert FREED_WORDS.search("Move Tuesday's study session to Thursday evening and use Tuesday evening for my PHY lab")
+    assert FREED_WORDS.search("Move it to Friday and use tonight for my essay.")
+    assert not FREED_WORDS.search("Move Tuesday's study session to Thursday evening.")
+
+
+def test_an_end_on_the_next_day_is_explained_not_called_late_at_night():
+    """Dec 8: start '2026-10-03 15:00', end '2026-10-04 09:00' was refused as "3:00 PM – 9:00 AM is very late at
+    night", and the 4B sent it again and again."""
+    ctx = context()
+    with pytest.raises(ToolError, match=r"the end \(2026-10-07 16:00\) is on a later day than the start "
+                                        r"\(2026-10-06 15:00\), so this would last 25 h.*Did you mean end '2026-10-06 16:00'"):
+        propose_new_event(ctx, "Essay", "2026-10-06 15:00", "2026-10-07 16:00", "x")
+    with pytest.raises(ToolError, match="on a later day") as error:
+        propose_new_event(ctx, "Essay", "2026-10-06 15:00", "2026-10-07 09:00", "x")
+    assert "Did you mean" not in str(error.value)  # 9 AM on the same day is before the start: no guess
+    with pytest.raises(ToolError, match=r"Tuesday, October 6, 11:30 PM – Wednesday, October 7, 12:30 AM is very late"):
+        propose_new_event(ctx, "Essay", "2026-10-06 23:30", "2026-10-07 00:30", "x")  # short and late: the old message
+
+
+def test_a_range_names_the_end_day_only_when_it_differs():
+    from ai.planning import describe_range
+
+    day = datetime(2026, 10, 6, 22, 0, tzinfo=DETROIT)
+    assert describe_range(day, day + timedelta(hours=1)) == "Tuesday, October 6, 10:00 PM – 11:00 PM"
+    assert describe_range(day, day + timedelta(hours=2)) == "Tuesday, October 6, 10:00 PM – 12:00 AM"  # midnight
+    assert describe_range(day, day + timedelta(hours=9)) == "Tuesday, October 6, 10:00 PM – Wednesday, October 7, 7:00 AM"

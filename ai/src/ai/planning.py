@@ -18,8 +18,8 @@ from zoneinfo import ZoneInfo
 
 from ai.recurrence import last_day, occurrences
 from ai.schedule import (  # noqa: F401 (DAY_START is also read from here by other modules)
-    DAY_END, DAY_START, MAX_DAYS, ToolContext, ToolError, duration_text, format_day, format_time, overlaps, parse_day,
-    real_length, shown_name, too_many_days,
+    DAY_END, DAY_START, MAX_DAYS, ToolContext, ToolError, duration_text, format_day, format_time, get_schedule,
+    overlaps, parse_day, real_length, shown_name, too_many_days,
 )
 
 SLOT_STEP = 15  # minutes: free time starts on a quarter hour
@@ -51,6 +51,8 @@ def loose_time(value, now: datetime | None) -> datetime | None:
 
 
 def describe_range(start: datetime, end: datetime) -> str:
+    if end.date() != start.date() and not (end.date() == start.date() + timedelta(days=1) and end.time() == time.min):
+        return f"{format_day(start)}, {format_time(start)} – {format_day(end)}, {format_time(end)}"
     return f"{format_day(start)}, {format_time(start)} – {format_time(end)}"
 
 
@@ -292,6 +294,13 @@ def check_hours(ctx: ToolContext, start: datetime, end: datetime) -> None:
         return
     if ctx.asked is not None and asked_for_odd_hours(ctx.asked):
         return
+    if end.date() > start.date() and end - start > timedelta(hours=8):
+        # Dec 8: the 4B wrote start "2026-10-03 15:00", end "2026-10-04 09:00" for a one-hour block, was told
+        # "3:00 PM – 9:00 AM is very late at night", and sent it again until it ran out of rounds (3 of 5 failures).
+        same_day = datetime.combine(start.date(), end.time(), tzinfo=start.tzinfo)
+        hint = f" Did you mean end '{same_day:%Y-%m-%d %H:%M}'?" if same_day > start else ""
+        raise ToolError(f"the end ({end:%Y-%m-%d %H:%M}) is on a later day than the start ({start:%Y-%m-%d %H:%M}), "
+                        f"so this would last {duration_text(end - start)}. An event ends on the day it starts.{hint}")
     raise ToolError(f"{describe_range(start, end)} is very late at night or very early. Suggest times between "
                     "7 AM and 11 PM (find_free_slots lists them) unless the user asks for a late or early time")
 
@@ -737,6 +746,12 @@ def plan_work(ctx: ToolContext, name: str, hours: float | None = None, due: str 
                         f"{format_time(now)} on {format_day(now)}")
     if deadline - now > timedelta(days=MAX_DAYS):
         raise ToolError(f"plan at most {MAX_DAYS} days ahead")
+    due_later = ""
+    if only_today_asked(ctx) and deadline.date() > now.date():
+        # "I need 11 hours today for my FI 311 reading response": the task is due Friday, so the 4B planned
+        # through Friday and answered "all 11 hours fit today across multiple days" (Dec 7 local run).
+        due_later = f" (the user asked about today; it's due {format_day(deadline)})"
+        deadline = datetime.combine(now.date(), time(23, 59), tzinfo=tz)
 
     wanted = timedelta(hours=hours)
     gaps = free_before(ctx, now + LEAD, deadline)
@@ -752,7 +767,7 @@ def plan_work(ctx: ToolContext, name: str, hours: float | None = None, due: str 
         suggested.append({"suggestion_id": made["suggestion_id"], "when": describe_range(start, end)})
     ctx.planned.append((key_words(name), "plan_work", [x["suggestion_id"] for x in suggested]))
     planned = wanted - left
-    when_due = f"{format_day(deadline)}, {format_time(deadline)}"
+    when_due = "the end of today" + due_later if due_later else f"{format_day(deadline)}, {format_time(deadline)}"
     if left <= timedelta():
         note = (f"All {duration_text(wanted)} fit before {when_due}: created {len(suggested)} block(s) as suggestions "
                 "the user sees as cards, so don't propose this work again; tell the user when the blocks are.")
@@ -800,14 +815,15 @@ def named_tasks(ctx: ToolContext, question: str) -> list[dict]:
 
 
 def unplanned_parts(ctx: ToolContext, question: str) -> list[str]:
-    """Parts of a planning request this answer hasn't planned: tasks the user named, and sessions they want a number
-    of times. Only once the answer has used a planning tool, so plain questions are left alone."""
+    """Parts of a planning request this answer hasn't planned: the work for time a move frees, tasks the user named,
+    and sessions they want a number of times. The last two only once the answer has used a planning tool, so plain
+    questions are left alone."""
+    missing = freed_time_unused(ctx, question)
     if not ctx.planned:
-        return []
+        return missing
     made_now = [s["proposed_change"]["name"] for s in ctx.store.suggestions(ctx.user_id, status="PENDING")
                 if s["type"] == "CREATE_EVENT" and s.get("created_at") == ctx.now.isoformat()]
     worked = [words for words, tool, _ in ctx.planned if tool == "plan_work"] + [key_words(n) for n in made_now]
-    missing = []
     for task in named_tasks(ctx, question):
         mine = key_words(task["name"])
         if not any(len(mine & w) >= 2 and (mine <= w or w <= mine) for w in worked):
@@ -815,6 +831,31 @@ def unplanned_parts(ctx: ToolContext, question: str) -> list[str]:
     if counts_asked(question) and not any(tool == "plan_sessions" for _, tool, _ in ctx.planned):
         missing.append("the sessions the user wants a number of times this week (call plan_sessions)")
     return missing
+
+def freed_time_unused(ctx: ToolContext, question: str) -> list[str]:
+    """Asked to move something "and use the time it frees up for X", the 4B proposed the move and then asked
+    "Would you like me to add X to that freed slot?" (Dec 7, 2 of 6 depends failures), or put X somewhere else
+    ("Monday 2-5 PM" when Sunday 6:30-8 PM was freed; Dec 8, 2 of 5)."""
+    if not FREED_WORDS.search(question):
+        return []
+    tz = user_timezone(ctx)
+    made_now = [s for s in ctx.store.suggestions(ctx.user_id, status="PENDING") if s.get("created_at") == ctx.now.isoformat()]
+    new = [(datetime.fromisoformat(s["proposed_change"]["start"]), datetime.fromisoformat(s["proposed_change"]["end"]))
+           for s in made_now if s["type"] == "CREATE_EVENT"]
+    missing = []
+    for move in (s for s in made_now if s["type"] == "MOVE_EVENT"):
+        event = ctx.store.event(ctx.user_id, move["target_id"])
+        if event is None:
+            continue
+        start = datetime.fromisoformat(event["start"]).astimezone(tz)
+        end = datetime.fromisoformat(event["end"]).astimezone(tz)
+        if end <= ctx.now or any(overlaps(start, end, s, e) for s, e in new):
+            continue
+        missing.append(f"what the user wants in the time moving {event['name']} frees, {describe_range(start, end)} "
+                       f"(propose_new_event with start '{start:%Y-%m-%d %H:%M}' and end '{end:%Y-%m-%d %H:%M}'; "
+                       "don't ask first, the user already asked for it)")
+    return missing
+
 
 PROPOSE_MOVE_EVENT_TOOL = {
     "type": "function",
@@ -849,7 +890,10 @@ LENGTH_WORDS = re.compile(
 
 # "use the time it frees up", "use its time", "in its place": the user wants the old time reused (depends).
 FREED_WORDS = re.compile(r"\bfree[sd]?\b|\bfrees up\b|\bits (?:time|slot|place)\b|\bthat (?:time|slot)\b|\bin its place\b|"
-                         r"\buse (?:the|that|its|tonight's|this)\b", re.IGNORECASE)
+                         r"\buse (?:the|that|its|tonight's|this)\b|"
+                         # "Move Tuesday's study session to Thursday and use Tuesday evening for my PHY writeup"
+                         r"\buse (?:today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+                         re.IGNORECASE)
 
 CLASH_ADVICE = (" If the user asked for this time, tell them it clashes with that (name it); you may suggest another "
                 "time, but say why.")
@@ -892,6 +936,36 @@ def days_named(ctx: ToolContext) -> dict[date, str]:
     return named
 
 
+WEEK_WORDS = re.compile(r"\b(?:week|weekend|days)\b", re.IGNORECASE)
+
+
+def only_today_asked(ctx: ToolContext) -> bool:
+    """The user's words say "today" or "tonight" and name no other day (a weekday, "tomorrow") or span of days."""
+    if ctx.asked is None or WEEK_WORDS.search(ctx.asked):
+        return False
+    named = days_named(ctx)
+    return bool(named) and all(word.lower() in ("today", "tonight") for word in named.values())
+
+
+def get_schedule_for_model(ctx: ToolContext, start_date: str, end_date: str) -> dict:
+    """get_schedule, saying which days the user named it left out. Dec 7: asked on a Thursday to move "my gym on
+    Friday", the 4B looked up the next week 4 times (March 8-18, not Friday March 5), found no gym, and told the
+    user it wasn't on their calendar (2 of 6 depends failures)."""
+    result = get_schedule(ctx, start_date, end_date)
+    if ctx.asked is None or LATER_WEEK.search(ctx.asked):
+        return result
+    first, last = parse_day(start_date, "start_date"), parse_day(end_date, "end_date")
+    by_word: dict[str, list[date]] = {}
+    for day, word in sorted(days_named(ctx).items()):
+        by_word.setdefault(word, []).append(day)  # today's weekday is today or a week from today
+    missed = [(word, days[0]) for word, days in by_word.items() if not any(first <= d <= last for d in days)]
+    if missed:
+        result["days_not_looked_up"] = (
+            "The user named " + ", ".join(f"{word} = {format_day(d)} = {d.isoformat()}" for word, d in missed)
+            + ", outside this range. If the request is about that day, look it up before answering.")
+    return result
+
+
 def check_day(ctx: ToolContext, when: datetime) -> None:
     """Refuse a day the user didn't name when they named days: asked to move a call "to tomorrow at 8 PM" on a Monday,
     the 4B picked the next Monday (free) instead of Tuesday (a final), and never mentioned the clash. 10 of 54
@@ -902,9 +976,11 @@ def check_day(ctx: ToolContext, when: datetime) -> None:
     named = days_named(ctx)
     if not named or when.date() in named:
         return
-    said = ", ".join(f"{word} = {format_day(day)}" for day, word in sorted(named.items()))
-    raise ToolError(f"{format_day(when)} isn't a day the user named ({said}). Use the day they meant; if it clashes "
-                    "with something, tell them")
+    # With the date as the model writes it: told "Sunday = Sunday, March 7", the 4B kept writing 2027-03-08 (a
+    # Monday) for 7 rounds (Dec 7 local run).
+    said = ", ".join(f"{word} = {format_day(day)} = {day.isoformat()}" for day, word in sorted(named.items()))
+    raise ToolError(f"{format_day(when)} ({when.date().isoformat()}) isn't a day the user named ({said}). Use the "
+                    "day they meant; if it clashes with something, tell them")
 
 
 def propose_move_event(ctx: ToolContext, event_id: str, new_start: str, new_end: str = "", reason: str = "") -> dict:

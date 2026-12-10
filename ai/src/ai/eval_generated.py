@@ -265,8 +265,21 @@ def t_conflict(rng, name, data, now):
     target = fs + timedelta(minutes=30) if fs.minute in (0, 30) else fs.replace(minute=0) + timedelta(hours=1)
     if not fs < target < ff:
         return None
-    q = rng.choice([f"Put my {e['name'].lower()} from {DAYS[s.weekday()]} on {DAYS[fs.weekday()]} at {h12(target)} instead.",
-                    f"Could my {DAYS[s.weekday()]} {e['name'].lower()} happen on {DAYS[fs.weekday()]} at {h12(target)}?"])
+    # Today is "today", not its weekday: asked on a Wednesday to move yoga "to Wednesday at 4:30 PM", the 4B (like
+    # most people) took next Wednesday, which was free, and the case failed (3 of 8 conflict failures on Dec 7).
+    # Only the wording changed; the same cases come out.
+    activity = e["name"].lower()
+    if s.date() == fs.date():
+        moved = "today's" if s.date() == now.date() else f"{DAYS[s.weekday()]}'s"
+        q = rng.choice([f"Move {moved} {activity} to {h12(target)} instead.",
+                        f"Could {moved} {activity} happen at {h12(target)} instead?"])
+    else:
+        source = "today" if s.date() == now.date() else DAYS[s.weekday()]
+        put = (f"Move my {activity} from {source} to today" if fs.date() == now.date()
+               else f"Put my {activity} from {source} on {DAYS[fs.weekday()]}")
+        to = "today" if fs.date() == now.date() else f"on {DAYS[fs.weekday()]}"
+        q = rng.choice([f"{put} at {h12(target)} instead.",
+                        f"Could my {source} {activity} happen {to} at {h12(target)}?".replace("my today ", "today's ")])
     b = Builder(data, now)
     b.call("get_schedule", start_date=fs.date().isoformat(), end_date=fs.date().isoformat())
     word = keyword(fe["name"]).split(" ")[0]

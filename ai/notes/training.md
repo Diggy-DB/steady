@@ -269,6 +269,104 @@ Round 3 on the pod: fresh data only (rounds 1-2 were collected with the old tool
 `TASKS=800 MINUTES=90 START=9000 TRAIN_ARGS="--easy-keep 0.5" bash steady/ai/deploy/runpod_train.sh`; step 6 packs
 the fine-tuned model for the Mac's Ollama (`steady-planner-ollama.tar`).
 
+## Full fine-tuning, next to LoRA (Dec 7)
+
+`train_lora.py --full` trains every weight of the text part (~3.6B numbers) instead of LoRA's ~32M. The token
+embeddings (also the output layer) stay frozen unless `--train-embeddings`. Weights are float32 with bfloat16 math
+(autocast), because an update of 1e-5 is lost on a bfloat16 weight; float32 weights, gradients and AdamW's averages
+take ~16 bytes a number, ~60 GB, so it needs an 80 GB GPU (A100 / H100). Default learning rate 1e-5 (LoRA: 1e-4).
+It saves the trained weights in bfloat16 (`full_weights.safetensors`), and `merge_lora.py` writes them into a copy of
+the full model (picture reader, mtp head, config and tokenizer untouched), with the same one-weight-each checks.
+The summary measures ||ΔW|| / ||W|| by part and layer, as for LoRA, so the two can be compared directly.
+
+The session runs it with `TRAIN_MODE=full`, or `TRAIN_MODE=both`: LoRA and full fine-tuning on the same examples,
+both evaluated, compared with each other (`compare_evals.py`), and the one that passed more runs packed for the Mac
+(a tie goes to LoRA, which forgets less). The pod stops at the start if the GPU has less than 70 GB. For `both`, use
+a 120 GB volume. Tested on a tiny random Qwen3.5 (`tests/test_train_merge.py`): the merged picture-and-text model
+gives the trained model's exact outputs, only text weights change, and the embeddings, picture reader and mtp stay.
+
+Expectation: with a few hundred of the model's own examples, the data limits the gain more than the method; full
+fine-tuning can also forget more (watch the syllabus import). Adopt it only by the same rule as any round.
+
+## Toward 99%: the weak categories on the laptop (Dec 7–8)
+
+The four weakest categories (conflict, tight, plan, depends: 72 cases) on the Mac (Ollama, the original model at
+4 bits, current code), one run each: **48/72 = 67%**. `scripts/failures.py` groups the failed runs by case. Of the
+24 failures:
+
+| cause | runs | fix |
+|---|---|---|
+| kept calling tools until the 8-round limit; the user got "Sorry, I couldn't finish" or a bare list of cards | 11 | the last round offers no tools and says "answer now: what you suggested, and what didn't work and why" (`agent.LAST_ROUND`); such runs are marked `last_round` and never become training examples |
+| the test: asked on a Wednesday to move yoga "to Wednesday at 4:30", the model took next Wednesday (free) | 3 | the generated question says "today" for today (same cases, wording only; 6 conflict questions changed) |
+| asked for 11 hours "today" on a task due Friday, `plan_work` planned through Friday ("all 11 hours fit today across multiple days") | 2 | when the user names only today/tonight, `plan_work` plans today only and says how much fits |
+| told "Sunday = Sunday, March 7", wrote 2027-03-08 (a Monday) 7 times | 1 | the named-day error also gives the date as YYYY-MM-DD |
+| the model's own mistakes (wrong swim, questioned the task's hours, ...) | ~7 | none in code |
+
+With those fixes (the crashed runs redone; 42 of the cases ran twice): **103/114 runs = 90%** (95% range 84–95%).
+conflict 56 → 89%, tight 44 → 97%, plan 89 → 94%, depends 78 → 81%. Case by case: 20 cases fixed (failed before,
+passed every run after), 1 broken (`plan/riley_week`), 8 mixed; sign test p = 0.00002. Without the 6 reworded
+cases: 18 fixed, 2 broken, p = 0.0004. No run gave up; 14 answered in the tool-free last round.
+Files: `evals/2026-12-07-1756-*-local-weak-dec7.jsonl` (before), `…-1941-*-fixed.jsonl` and
+`…-2335-*-fixed-rest.jsonl` (after; the first stopped when the laptop's disk filled and the model was deleted).
+
+Depends barely moved. Its failures (Dec 8), both fixed in code:
+- Asked on a Thursday about "my gym on Friday", it looked up the next week four times and told the user there was
+  no gym. `get_schedule` now says which days the user named fall outside the range it asked for
+  (`days_not_looked_up`), and the "you've looked enough" note waits until those days were seen.
+- It made the move and then asked "Would you like me to add the case study to that freed slot?". The
+  before-answer reminder (`unplanned_parts`) now also covers a move whose freed time the user wanted used.
+
+Dec 10, with those fixes plus a clear error for an end time on the next day ("did you mean end '…'?"), the
+freed-time reminder also when a new event elsewhere doesn't use the freed slot, and "use Tuesday" counted as asking
+for the freed time: depends **29/36 = 81%** (18 cases x 2), no better than Dec 8 (25/30) or Dec 7 (78%). File:
+`evals/2026-12-10-0742-*-local-depends-dec10.jsonl`. The 7 failures (read from `logs/evals.jsonl` by run id):
+
+| failure | runs | possible fix |
+|---|---|---|
+| wrote Monday, March 1 for "Saturday" (February 27), was told the right date, then didn't retry the move (maya_swap made the same slip, Sunday for Saturday, and recovered) | 1 | the named-day error ends with the corrected call: "did you mean new_start '2027-02-27 10:30'?" |
+| "move my swim on Friday to Saturday at 1 PM" proposed as Friday 6 PM, then couldn't fix it ("Swim already has a pending move") | 1 | a move that stays on the event's day when the user named another day is refused with the right date; a new move of the same event in the same answer replaces the earlier one |
+| put the new event at the new time on the old day (Sunday 2-3:30 PM, not the freed 12-1:30 PM); the reminder gave the right times, but its own pending suggestion now blocked them | 1 | a suggestion made earlier in the same answer can be replaced instead of blocking |
+| after the move, three new events ending on the next day (15:00 to 18:00 the next day, ...) | 1 | when the start is a freed slot's start, the hint gives the freed slot's end |
+| looked up next week 6 times though the note said Saturday, October 3 wasn't looked up ("Thursday", asked on a Thursday, is today and next week) | 1 | the generated depends question says "today" when the moved event is today, as for conflict |
+| asked "Would you like me to proceed?" instead of proposing the move | 1 | a reminder when the user asked for a move and none was proposed |
+| booked 45 min of the freed hour (8:45-9:30 PM, not 8-9 PM) | 1 | the model's mistake (the move's summary gave the exact times) |
+
+These are laptop numbers (4-bit, one or two runs a case): good for finding failures and comparing before/after on
+the same machine, not the headline accuracy. That comes from the full suite on the pod (bf16, 3 runs a case).
+
+## Round 4 on the pod (Dec 10)
+
+One LoRA session on an RTX 4090 (`runpod_train.sh`, ~14:10-16:00), with all the Dec 7-10 fixes above.
+
+**Original Qwen3.5-4B with this code: 855/888 = 96.3%** (95% range 94.8-97.3%; 273 of 296 cases right in all 3
+runs), against 90.0% for the same model on Dec 3 and 95.5% for round 3. By category: goal and injection 100%; move,
+fixed, conflict, depends, tight and unclear 98%; delete, chat, time and find_time 97%; journal 91%, lookup 90%, plan
+87%. Never passed: `plan/riley_week`, `journal/priya_future_day`. Depends is 53/54 here against 29/36 on the laptop
+the same morning: the 4-bit build is weaker on these multi-step cases.
+
+Collected: 800 practice tasks x 4 tries -> 433 examples (1.46M tokens, 288K of them the model's own). LoRA: 109
+updates, 22.1 min, loss 0.1806 -> 0.1359, peak 16.1 GB, ||ΔW|| / ||W|| 0.45% (attention 0.40%, feed-forward 0.51%,
+linear attention 0.40%; per layer 0.42-0.49%). W&B run `lji1bsf0`.
+
+**Round 4: 859/888 = 96.7%** (274 of 296 in all 3 runs). Case by case: 6 fixed (`delete/priya_which_study`,
+`find_time/chris_reading_before_monday`, `plan/maya_week`, `plan/riley_week`, two generated lookups), 4 broken
+(`conflict/priya_call_during_final`, `tight/chris_too_much_today`, `time/alex_8am_already_over`, one generated plan):
+p = 0.754, **not adopted**; the Mac keeps the original model. Conflict (98 -> 93%) and tight (98 -> 94%) went down.
+It is faster, as in rounds 1-2: tokens per answer 1,005 -> 843 (-16%; fewer in 229 of 296 cases), seconds 19.7 ->
+15.0 (-24%; faster in 256), runs that needed an app reminder 47 -> 37 (5.3% -> 4.2%).
+
+Syllabus import: original 318/350 found (90.9%), times 311/318, 28 items made up, 19/26 perfect; round 4 318/350,
+times 317/318, 30 made up.
+
+Step 6 (packing for Ollama) failed; not needed, since round 4 isn't adopted; the cause hasn't been looked at.
+Files: `evals/2026-12-10-1419-vllm-qwen3.5-4b-base.jsonl`, `evals/2026-12-10-1525-vllm-qwen3.5-4b-selfrft-round4.jsonl`,
+`evals/2026-12-10-syllabus-import-vllm-{base,selfrft-round4}.json`. The adapter, training examples and logs are in
+`steady-results.tar.gz` (121 MB; not for git).
+
+Takeaway: once the tools do the counting, the model's own best tries add speed but no measurable accuracy. Next: the
+depends fixes in the table above, then full fine-tuning (`TRAIN_MODE=both` on an 80 GB GPU) or a stronger teacher
+for plan, lookup and journal.
+
 ## Caveats
 
 - The teacher is the model itself: this repeats its best behavior, it doesn't add new skills.

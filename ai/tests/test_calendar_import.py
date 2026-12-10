@@ -396,6 +396,13 @@ def test_import_and_sync_through_the_server(monkeypatch, fake):
     monkeypatch.setattr(ai.server, "STORE", "supabase")
     monkeypatch.setattr(ai.server, "SUPABASE_URL", "https://example.supabase.co")
 
+    class December1(datetime):  # the sample calendar's weekly event ends Dec 28: with the real date, fewer every week
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 1, 10, 0, tzinfo=tz)
+
+    monkeypatch.setattr(ai.server, "datetime", December1)
+
     class AuthReply:
         status_code = 200
 

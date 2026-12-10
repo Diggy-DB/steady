@@ -101,6 +101,30 @@ def test_gives_up_after_max_rounds(logged):
     result = run_agent(client, "fake", context(), "Loop forever", verbose=False)
     assert result["rounds"] == MAX_ROUNDS and result["answer"].startswith("Sorry")
     assert len(client.requests) == MAX_ROUNDS
+    assert result["gave_up"] is True and result["last_round"] is True
+
+
+def test_the_last_round_has_no_tools_so_the_model_answers(logged):
+    """Dec 7: 11 of 21 failed runs kept calling tools until the limit, so the user got "Sorry, I couldn't finish"
+    instead of "that clashes with your lecture"."""
+    from ai.agent import LAST_ROUND
+
+    looks = [reply(tool_calls=[("get_schedule", TUESDAY)])] * (MAX_ROUNDS - 1)
+    client = FakeClient([*looks, reply("Thursday at 3:30 clashes with your PHY lecture.")])
+    result = run_agent(client, "fake", context(), "Move band rehearsal to Thursday at 3:30 PM.", verbose=False)
+    assert result["answer"] == "Thursday at 3:30 clashes with your PHY lecture."
+    assert result["gave_up"] is False and result["last_round"] is True and result["rounds"] == MAX_ROUNDS
+    assert all("tools" in r for r in client.requests[:-1]) and "tools" not in client.requests[-1]
+    assert client.requests[-1]["messages"][-1]["content"].endswith(LAST_ROUND)
+    assert not run_agent(FakeClient([reply("Hi!")]), "fake", context(), "Hi", verbose=False)["last_round"]
+
+
+def test_a_tool_call_text_in_the_last_round_is_not_shown(logged):
+    looks = [reply(tool_calls=[("get_schedule", TUESDAY)])] * (MAX_ROUNDS - 1)
+    text_call = '<tool_call>\n{"name": "get_schedule", "arguments": {}}\n</tool_call>'
+    client = FakeClient([*looks, reply("Let me look again. " + text_call)])
+    result = run_agent(client, "fake", context(), "Loop forever", verbose=False)
+    assert result["gave_up"] is True and result["answer"].startswith("Sorry")
 
 
 def test_model_cannot_pass_a_user_id():
@@ -280,3 +304,20 @@ def test_the_model_sees_only_those_tools(logged):
     client = FakeClient([reply("Sure.")])
     run_agent(client, "fake", context(), "What do I have tomorrow?", verbose=False)
     assert len(client.requests[0]["tools"]) == 4
+
+
+@pytest.mark.parametrize("question,wrong_place", [
+    ("Move my dentist appointment to Friday.", False),  # Friday is looked up: it really isn't there
+    ("Move my gym on Tuesday to Thursday at 8 PM.", True),  # looking at the next week, not Tuesday Oct 6
+])
+def test_looked_enough_only_once_the_named_days_were_seen(logged, question, wrong_place):
+    """From the 3rd lookup the result says "it isn't on their calendar", unless the model hasn't looked at the
+    days the user named yet: then it's looking in the wrong place (Dec 7: "there's no gym on your schedule")."""
+    days = [{"start_date": "2026-10-09", "end_date": "2026-10-09"}] if not wrong_place else \
+        [{"start_date": "2026-10-12", "end_date": "2026-10-13"}, {"start_date": "2026-10-14", "end_date": "2026-10-15"}]
+    lookups = [reply(tool_calls=[("get_schedule", days[i % len(days)])]) for i in range(3)]
+    client = FakeClient([*lookups, reply("Done.")])
+    run_agent(client, "fake", context(), question, verbose=False)
+    third = json.loads(client.requests[-1]["messages"][-1]["content"])
+    assert ("note" in third) is not wrong_place
+    assert ("days_not_looked_up" in third) is wrong_place

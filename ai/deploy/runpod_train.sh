@@ -25,6 +25,10 @@
 # Round 2 (Nov 14): START=5000 TRAIN_ARGS="--easy-keep 0.5", with round 1's examples in the bundle's prior-data/.
 # Round 3 (Dec 3, new tools plan_sessions / plan_work): TASKS=800 MINUTES=90 START=9000 TRAIN_ARGS="--easy-keep 0.5"
 # and NO prior-data (rounds 1-2 were collected with the old tools). PACK_OLLAMA [1]: 0 skips step 6.
+# TRAIN_MODE [lora]: lora; full (every weight of the text part: needs an 80 GB GPU, A100 / H100); or both (train each
+# on the same examples, test each, compare, and pack the one that passed more runs; a tie goes to LoRA, which forgets
+# less). FULL_ARGS: extra arguments for the full fine-tune only, e.g. FULL_ARGS="--lr 2e-5". For both, use a 120 GB
+# volume: two merged models plus the packing.
 set -euo pipefail
 
 TASKS="${TASKS:-400}"            # at most this many practice tasks...
@@ -36,13 +40,17 @@ EVAL_RUNS="${EVAL_RUNS:-3}"      # runs per eval case, for each model
 EVAL_WORKERS="${EVAL_WORKERS:-8}"
 SYLLABUS_RUNS="${SYLLABUS_RUNS:-1}"
 TRAIN_ARGS="${TRAIN_ARGS:-}"
+FULL_ARGS="${FULL_ARGS:-}"
+TRAIN_MODE="${TRAIN_MODE:-lora}"
 PACK_OLLAMA="${PACK_OLLAMA:-1}"
+case "$TRAIN_MODE" in lora | full | both) ;; *) echo "TRAIN_MODE must be lora, full or both (it is $TRAIN_MODE)"; exit 1 ;; esac
 
 W=/workspace
 AI="$W/steady/ai"
 VENV="$W/venv"                   # vLLM's own environment (the same one runpod_app.sh uses)
 OUT="$W/results"
-MERGED="$W/steady-ft"            # the fine-tuned model, kept on the volume for runpod_app.sh
+MERGED="$W/steady-ft"            # the fine-tuned model, kept on the volume for runpod_app.sh (with both: LoRA's)
+MERGED_FULL="$W/steady-ft-full"  # with TRAIN_MODE=both: the fully fine-tuned one
 BASE=Qwen/Qwen3.5-4B
 PORT=18001                       # inside the pod only (8001 is RunPod's nginx)
 URL="http://127.0.0.1:$PORT/v1"
@@ -133,6 +141,10 @@ wait_evals() {  # $1: the label
 
 # --- 1. Install -----------------------------------------------------------------------------------
 log "1/6 Installing (5-10 minutes the first time). GPU: $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader)"
+if [ "$TRAIN_MODE" != lora ]; then  # check now, not two hours in
+  GPU_MB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1)
+  [ "$GPU_MB" -ge 70000 ] || fail "full fine-tuning needs an 80 GB GPU (A100 or H100); this one has $GPU_MB MB. Use TRAIN_MODE=lora here."
+fi
 command -v uv > /dev/null || pip install -q uv || fail "installing uv"
 if [ ! -x "$VENV/bin/vllm" ]; then
   # Its own environment: a plain `pip install vllm` fails on RunPod's Ubuntu 24.04 PyTorch image.
@@ -175,40 +187,90 @@ else
 fi
 
 # --- 3. Fine-tune and merge -------------------------------------------------------------------------
-if [ ! -f "$MERGED/steady_merge.json" ]; then
-  log "3/6 Fine-tuning with LoRA (about 20-40 minutes), then merging"
-  free_gpu
-  if [ ! -f "$OUT/lora/adapter_config.json" ]; then
-    # shellcheck disable=SC2086  # TRAIN_ARGS is meant to split into separate arguments
-    # This session's examples plus earlier rounds' (prior-data/, put in the bundle by make_pod_bundle.sh PRIOR_DATA=...).
-    uv run --frozen "${TRAIN_WITH[@]}" scripts/train_lora.py --data "$OUT/data/*.jsonl" "$AI/prior-data/*.jsonl" \
-      --out "$OUT/lora" $TRAIN_ARGS \
-      2>&1 | tee "$OUT/train.txt" || fail "fine-tuning ($OUT/train.txt)"
-    [ -f "$OUT/lora/adapter_config.json" ] || fail "fine-tuning: no adapter was saved ($OUT/train.txt)"
-  fi
-  uv run --frozen --with "$TORCH" scripts/merge_lora.py --base "$BASE" --adapter "$OUT/lora" --out "$MERGED" \
-    2>&1 | tee "$OUT/merge.txt" || fail "merging ($OUT/merge.txt)"
-else
-  log "3/6 Already fine-tuned and merged"
-fi
+# What to train: "kind:where the merged model goes:eval label". LoRA keeps the label "finetuned" (as before).
+case "$TRAIN_MODE" in
+  lora) PLAN=("lora:$MERGED:finetuned") ;;
+  full) PLAN=("full:$MERGED:full") ;;
+  both) PLAN=("lora:$MERGED:finetuned" "full:$MERGED_FULL:full") ;;
+esac
 
-# --- 4. The fine-tuned model: the same evals --------------------------------------------------------
-if [ ! -f "$OUT/eval-finetuned.done" ]; then
-  log "4/6 Fine-tuned model: the same evals (about 25-40 minutes)"
-  start_model "$MERGED"
-  evals "$MERGED" finetuned $((EVAL_WORKERS * 2))  # alone on the GPU: faster, same pass rates
-  wait_evals finetuned
-else
-  log "4/6 Already evaluated"
-fi
+train_and_merge() {  # $1: lora or full, $2: where the merged model goes
+  local kind=$1 dest=$2 folder="$OUT/$1" saved extra=()
+  if [ "$kind" = full ]; then
+    saved="$folder/full_weights.safetensors"
+    # shellcheck disable=SC2206  # FULL_ARGS is meant to split into separate arguments
+    extra=(--full $FULL_ARGS)
+  else
+    saved="$folder/adapter_config.json"
+  fi
+  [ -f "$dest/steady_merge.json" ] && { echo "  $kind: already fine-tuned and merged"; return; }
+  free_gpu
+  if [ ! -f "$saved" ]; then
+    echo "  $kind: fine-tuning ($([ "$kind" = full ] && echo "every weight, about 30-60 minutes" || echo "LoRA, about 20-40 minutes"))"
+    # This session's examples plus earlier rounds' (prior-data/, put in the bundle by make_pod_bundle.sh PRIOR_DATA=...).
+    # shellcheck disable=SC2086  # TRAIN_ARGS is meant to split into separate arguments
+    uv run --frozen "${TRAIN_WITH[@]}" scripts/train_lora.py --data "$OUT/data/*.jsonl" "$AI/prior-data/*.jsonl" \
+      --out "$folder" "${extra[@]}" $TRAIN_ARGS \
+      2>&1 | tee "$OUT/train-$kind.txt" || fail "fine-tuning, $kind ($OUT/train-$kind.txt)"
+    [ -f "$saved" ] || fail "fine-tuning, $kind: nothing was saved ($OUT/train-$kind.txt)"
+  fi
+  uv run --frozen --with "$TORCH" scripts/merge_lora.py --base "$BASE" --adapter "$folder" --out "$dest" \
+    2>&1 | tee "$OUT/merge-$kind.txt" || fail "merging, $kind ($OUT/merge-$kind.txt)"
+  # The full weights (~7 GB) are in the merged model now; without this the results file would be gigabytes.
+  [ "$kind" = full ] && rm -f "$saved"
+  return 0
+}
+
+log "3/6 Fine-tuning ($TRAIN_MODE), then merging"
+for item in "${PLAN[@]}"; do
+  IFS=: read -r kind dest label <<< "$item"
+  train_and_merge "$kind" "$dest"
+done
+
+# --- 4. The fine-tuned model(s): the same evals ------------------------------------------------------
+for item in "${PLAN[@]}"; do
+  IFS=: read -r kind dest label <<< "$item"
+  if [ ! -f "$OUT/eval-$label.done" ]; then
+    log "4/6 Fine-tuned model ($kind): the same evals (about 25-40 minutes)"
+    start_model "$dest"
+    evals "$dest" "$label" $((EVAL_WORKERS * 2))  # alone on the GPU: faster, same pass rates
+    wait_evals "$label"
+  else
+    log "4/6 Already evaluated ($kind)"
+  fi
+done
 free_gpu
+
+# The model for the Mac: the only one, or with both, the one that passed more runs (a tie: LoRA, it forgets less).
+pass_rate() { python3 -c "import json,sys; r=[json.loads(l)['passed'] for l in open(sys.argv[1]) if l.strip()]; print(f'{sum(r)/len(r):.4f}')" "$1"; }
+PACK_SRC="$MERGED"
+PACK_NOTE="the fine-tuned model ($TRAIN_MODE)"
+if [ "$TRAIN_MODE" = both ]; then
+  LORA_RATE=$(pass_rate "$OUT/evals-finetuned.jsonl"); FULL_RATE=$(pass_rate "$OUT/evals-full.jsonl")
+  if python3 -c "import sys; sys.exit(0 if float(sys.argv[2]) > float(sys.argv[1]) else 1)" "$LORA_RATE" "$FULL_RATE"; then
+    PACK_SRC="$MERGED_FULL"; PACK_NOTE="the full fine-tune ($FULL_RATE of runs passed, LoRA $LORA_RATE)"
+  else
+    PACK_NOTE="the LoRA fine-tune ($LORA_RATE of runs passed, full $FULL_RATE)"
+  fi
+fi
 
 # --- 5. Compare -----------------------------------------------------------------------------------
 log "5/6 Results"
 {
-  echo "=== Eval suite: original vs fine-tuned (a case counts as right if it passed most runs) ==="
-  uv run --frozen scripts/compare_evals.py "$OUT/evals-base.jsonl" "$OUT/evals-finetuned.jsonl"
-  for label in base finetuned; do
+  LABELS=(base)
+  for item in "${PLAN[@]}"; do
+    IFS=: read -r kind dest label <<< "$item"
+    LABELS+=("$label")
+    echo "=== Eval suite: original vs fine-tuned, $kind (a case counts as right if it passed most runs) ==="
+    uv run --frozen scripts/compare_evals.py "$OUT/evals-base.jsonl" "$OUT/evals-$label.jsonl"
+    echo
+  done
+  if [ "$TRAIN_MODE" = both ]; then
+    echo "=== LoRA vs full fine-tuning, same examples ==="
+    uv run --frozen scripts/compare_evals.py "$OUT/evals-finetuned.jsonl" "$OUT/evals-full.jsonl"
+    echo
+  fi
+  for label in "${LABELS[@]}"; do
     echo; echo "=== $label: by category ==="
     sed -n '/^category/,/^Saved/p' "$OUT/eval-$label.txt" | grep -v "^Saved"
     echo; echo "=== $label: syllabus import ==="
@@ -216,8 +278,13 @@ log "5/6 Results"
   done
   echo; echo "=== Training data ==="
   grep -A 20 "^task type" "$OUT/collect.txt" || true
-  grep -E "examples:|tokens,|by task type|Saved the adapter" "$OUT/train.txt" || true
-  cat "$OUT/merge.txt" 2> /dev/null | tail -1
+  for kind in lora full; do
+    [ -f "$OUT/train-$kind.txt" ] || continue
+    echo "--- $kind"
+    grep -E "examples:|tokens,|by task type|Full fine-tuning:|Saved the|weights changed by" "$OUT/train-$kind.txt" || true
+    tail -1 "$OUT/merge-$kind.txt" 2> /dev/null || true
+  done
+  echo; echo "For the Mac: $PACK_NOTE"
 } 2>&1 | tee "$OUT/summary.txt"
 tar czf "$W/steady-results.tar.gz" -C "$W" results
 
@@ -251,7 +318,7 @@ elif [ "$PACK_OLLAMA" = 1 ] && [ ! -f "$W/steady-planner-ollama.tar" ]; then
   export OLLAMA_MODELS="$W/ollama"
   ollama_up
   ollama pull qwen3.5:4b > "$OUT/ollama-pull.txt" 2>&1 || fail "downloading Qwen3.5 for its vision part ($OUT/ollama-pull.txt)"
-  printf 'FROM %s\nRENDERER qwen3.5\nPARSER qwen3.5\n' "$MERGED" > "$OUT/Modelfile.text"
+  printf 'FROM %s\nRENDERER qwen3.5\nPARSER qwen3.5\n' "$PACK_SRC" > "$OUT/Modelfile.text"
   ollama create steady-planner-text -f "$OUT/Modelfile.text" --quantize q8_0 > "$OUT/ollama-create.txt" 2>&1 \
     || fail "importing the fine-tuned model into Ollama ($OUT/ollama-create.txt)"
   kill "$OLLAMA_PID" 2> /dev/null || true; wait "$OLLAMA_PID" 2> /dev/null || true
@@ -287,6 +354,6 @@ fi
 echo
 echo "Done. Download /workspace/steady-results.tar.gz: in Jupyter's file list, right-click it > Download."
 [ -f "$W/steady-planner-ollama.tar" ] && echo "For the Mac, also download /workspace/steady-planner-ollama.tar (about 5 GB)."
-echo "The fine-tuned model is in $MERGED. To try it in the website on this pod:"
-echo "  touch $W/keep-running && MODEL=$MERGED RESTART_MODEL=1 bash $AI/deploy/runpod_app.sh"
+echo "The fine-tuned model is in $PACK_SRC ($PACK_NOTE). To try it in the website on this pod:"
+echo "  touch $W/keep-running && MODEL=$PACK_SRC RESTART_MODEL=1 bash $AI/deploy/runpod_app.sh"
 stop_pod_later

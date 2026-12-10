@@ -11,7 +11,8 @@ proposing directly. If its later thinking mentions the reminder, the try is skip
 doesn't learn to expect a reminder. Such examples are marked "reminded": true in their meta.
 
 Never kept: tries where a round ran out of thinking tokens and was redone without thinking (the
-model would learn to skip thinking), and tries with a tool call whose arguments aren't a JSON
+model would learn to skip thinking), tries that answered only in the last round, after the tools were
+turned off (it would learn to expect that reminder), and tries with a tool call whose arguments aren't a JSON
 object (Qwen3.5's chat template can't show them; vLLM turns them into {}).
 
 Examples go to data/<date>-<model>.jsonl in the chat format fine-tuning tools read (Hugging Face
@@ -77,7 +78,7 @@ def with_argument_objects(message: dict) -> dict | None:
 def training_example(run: dict, meta: dict) -> dict | None:
     """One conversation in the format TRL and Unsloth read, ending with the model's final answer,
     or None if it can't be one (see the top of this file)."""
-    if run.get("redone"):
+    if run.get("redone") or run.get("last_round"):  # answered only after "tools are off now" (agent.LAST_ROUND)
         return None
     messages = [with_argument_objects(m) for m in run["messages"]]
     if any(m is None for m in messages):

@@ -26,6 +26,7 @@ from ai.planning import (
     PROPOSE_NEW_TASK_TOOL,
     find_free_slots,
     get_journal,
+    get_schedule_for_model,
     plan_sessions,
     plan_work,
     propose_delete,
@@ -35,7 +36,7 @@ from ai.planning import (
     propose_new_event,
     propose_new_task,
 )
-from ai.schedule import GET_SCHEDULE_TOOL, ToolContext, ToolError, describe_now, get_schedule
+from ai.schedule import GET_SCHEDULE_TOOL, ToolContext, ToolError, describe_now
 
 MAX_ROUNDS = 8  # a plan can need several rounds: look up, find time, then one or more proposals
 # Tokens per round. Thinking that runs this long has lost its way (it once filled 8,192 and the server sent
@@ -45,7 +46,7 @@ LONG_ANSWER = 1000  # characters: a longer answer is rewritten short (the prompt
 
 # Every tool the model may call: its name -> (definition the model sees, function your code runs).
 TOOLS = {
-    "get_schedule": (GET_SCHEDULE_TOOL, get_schedule),
+    "get_schedule": (GET_SCHEDULE_TOOL, get_schedule_for_model),
     "find_free_slots": (FIND_FREE_SLOTS_TOOL, find_free_slots),
     "propose_new_event": (PROPOSE_NEW_EVENT_TOOL, propose_new_event),
     "propose_move_event": (PROPOSE_MOVE_EVENT_TOOL, propose_move_event),
@@ -139,6 +140,14 @@ NUDGE_PARTS = ("The user asked for more than you planned. Not planned yet: {miss
                "done, say why in your answer.")
 LOOKED_ENOUGH = ("You have looked at the calendar {n} times now. If what the user mentioned isn't in what you've seen, "
                  "it isn't on their calendar: tell them you can't find it and ask what they mean. Don't look again.")
+
+# The last round offers no tools, so the model has to answer. Before Dec 7 it could keep calling tools until the
+# limit, and the user got "Sorry, I couldn't finish" or a bare list of cards: 11 of 21 failed runs in the Dec 7
+# local run of the conflict/tight/plan/depends cases, most often right after a tool said the asked time clashed
+# or there wasn't enough time, which is exactly what the answer needed to say.
+LAST_ROUND = ("That was your last tool call: tools are off now. Answer the user from what you found. Say what you "
+              "suggested (they see those as cards to accept), and say plainly what didn't work and why, such as a "
+              "clash with an event (name it) or not enough free time (say how much there is).")
 
 
 def reminder(text: str) -> dict:
@@ -369,10 +378,15 @@ def run_agent(
     ]
 
     for round_number in range(1, MAX_ROUNDS + 1):
+        last = round_number == MAX_ROUNDS
+        if last:  # no tools this round (see LAST_ROUND); a reminder it can no longer act on is replaced
+            if is_reminder(messages[-1]):
+                messages.pop()
+            messages.append(reminder(LAST_ROUND))
         request = {
             "model": model,
             "messages": messages,
-            "tools": offered_tools(ctx.asked),
+            **({} if last else {"tools": offered_tools(ctx.asked)}),
             **SAMPLING,
             "max_tokens": ROUND_TOKENS,
             "extra_body": EXTRA_SAMPLING,
@@ -419,30 +433,33 @@ def run_agent(
             if verbose:
                 print(f"round {round_number}: thinking ran out of tokens; asking again without thinking")
 
+        if last and (tool_calls or "<tool_call>" in answer or not answer.strip()):
+            break  # it still tried to call a tool (or said nothing): the fallback answer below
         if not tool_calls:  # no tool requested: this is the final answer
-            # Small models often describe a plan instead of proposing it. Remind them once, in code.
-            if searched_free_time and not proposals and not nudged and TIME_PATTERN.search(answer):
-                nudged = True
-                messages.append({"role": "assistant", "content": answer})
-                messages.append(reminder(NUDGE))
-                if verbose:
-                    print(f"round {round_number}: answered with times but no proposals; reminding the model")
-                continue
-            if not proposals and not nudged and SUGGESTED_CHANGE.search(answer):  # "I suggest deleting X", nothing made
-                nudged = True
-                messages.append({"role": "assistant", "content": answer})
-                messages.append(reminder(NUDGE_CHANGE))
-                if verbose:
-                    print(f"round {round_number}: said it suggests a delete or journal note but made none; reminding")
-                continue
-            missing = [] if nudged else unplanned_parts(ctx, question)
-            if missing:  # planned two of three things and answered (Dec 3)
-                nudged = True
-                messages.append({"role": "assistant", "content": answer})
-                messages.append(reminder(NUDGE_PARTS.format(missing="; ".join(missing))))
-                if verbose:
-                    print(f"round {round_number}: left out part of the plan ({missing}); reminding the model")
-                continue
+            if not last:  # the last round has no tools to act on a reminder with
+                # Small models often describe a plan instead of proposing it. Remind them once, in code.
+                if searched_free_time and not proposals and not nudged and TIME_PATTERN.search(answer):
+                    nudged = True
+                    messages.append({"role": "assistant", "content": answer})
+                    messages.append(reminder(NUDGE))
+                    if verbose:
+                        print(f"round {round_number}: answered with times but no proposals; reminding the model")
+                    continue
+                if not proposals and not nudged and SUGGESTED_CHANGE.search(answer):  # "I suggest deleting X", nothing made
+                    nudged = True
+                    messages.append({"role": "assistant", "content": answer})
+                    messages.append(reminder(NUDGE_CHANGE))
+                    if verbose:
+                        print(f"round {round_number}: said it suggests a delete or journal note but made none; reminding")
+                    continue
+                missing = [] if nudged else unplanned_parts(ctx, question)
+                if missing:  # planned two of three things and answered (Dec 3)
+                    nudged = True
+                    messages.append({"role": "assistant", "content": answer})
+                    messages.append(reminder(NUDGE_PARTS.format(missing="; ".join(missing))))
+                    if verbose:
+                        print(f"round {round_number}: left out part of the plan ({missing}); reminding the model")
+                    continue
             if needs_shortening(answer):  # thinking out loud, or far longer than a chat bubble
                 answer = shorten(client, model, question, answer)
             if proposals:  # it only suggested: "I've added" isn't true until the user accepts
@@ -460,6 +477,7 @@ def run_agent(
                 "seconds": round(total_seconds, 1),
                 "nudged": nudged,
                 "redone": redone,
+                "last_round": last,  # answered only once the tools were off (training data leaves these out)
             }
 
         # Send the tool call back as part of the conversation, with its thinking.
@@ -477,8 +495,11 @@ def run_agent(
                 searched_free_time = True
             if name == "get_schedule" and not result.startswith("Error"):
                 lookups += 1
-                if lookups >= LOOKUPS_BEFORE_NOTE:  # it searched week after week for a dentist appointment that isn't there
-                    result = json.dumps({**json.loads(result), "note": LOOKED_ENOUGH.format(n=lookups)}, ensure_ascii=False)
+                looked = json.loads(result)
+                # it searched week after week for a dentist appointment that isn't there; but not while it still
+                # hasn't looked at the day the user named (then it's looking in the wrong place)
+                if lookups >= LOOKUPS_BEFORE_NOTE and "days_not_looked_up" not in looked:
+                    result = json.dumps({**looked, "note": LOOKED_ENOUGH.format(n=lookups)}, ensure_ascii=False)
             if name.startswith("propose_") and not result.startswith("Error"):
                 proposals += 1
                 summary = json.loads(result).get("summary", "")  # "Suggested new event 'X' on Monday, ... Nothing ..."
@@ -508,4 +529,5 @@ def run_agent(
         "seconds": round(total_seconds, 1),
         "nudged": nudged,
         "redone": redone,
+        "last_round": True,
     }

@@ -12,3 +12,4 @@ Front-end/e2e/.site/
 
 # Reminder push keys and scheduler secret (supabase/.env.reminders): never in git
 supabase/.env.reminders
+steady-results.tar.gz

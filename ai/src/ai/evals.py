@@ -489,7 +489,8 @@ def errored_run(scenario: Scenario, error: Exception) -> dict:
     so one bad run doesn't end an eval or a training-data session."""
     return {"scenario": scenario.name, "question": scenario.question, "category": scenario.category, "passed": False,
             "failures": [f"run crashed: {error!r}"[:300]], "tokens": 0, "seconds": 0, "rounds": 0, "tools": [],
-            "suggestions": [], "answer": "", "run_id": "", "nudged": False, "redone": 0, "messages": [], "reasoning": ""}
+            "suggestions": [], "answer": "", "run_id": "", "nudged": False, "redone": 0, "last_round": False, "messages": [],
+            "reasoning": ""}
 
 
 def run_scenario_safely(client: openai.OpenAI, model: str, scenario: Scenario, log_path: Path = EVAL_LOG) -> dict:
@@ -535,6 +536,7 @@ def run_scenario(client: openai.OpenAI, model: str, scenario: Scenario, log_path
         "run_id": result["run_id"],
         "nudged": result["nudged"],
         "redone": result.get("redone", 0),
+        "last_round": result.get("last_round", False),
         # The whole conversation, for building training examples (not saved in eval results).
         "messages": result["messages"],
         "reasoning": result["reasoning"],

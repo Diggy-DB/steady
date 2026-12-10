@@ -153,3 +153,61 @@ def test_train_then_merge_gives_the_same_model(tmp_path):
     for name in ("config.json", "tokenizer.json", "chat_template.jinja"):
         assert (merged / name).read_bytes() == (base / name).read_bytes()
     assert json.loads((merged / "steady_merge.json").read_text())["changed_weights"] == 31
+
+
+def checkpoint_weights(folder):
+    from safetensors import safe_open
+
+    index = json.loads((folder / "model.safetensors.index.json").read_text())["weight_map"]
+    out = {}
+    for shard in set(index.values()):
+        with safe_open(folder / shard, "pt") as f:
+            out.update({k: f.get_tensor(k) for k in f.keys()})
+    return out
+
+
+def test_full_finetune_then_merge_gives_the_same_model(tmp_path):
+    """--full trains every text weight except the embeddings, and the merge puts exactly those in place."""
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("peft")
+    from safetensors.torch import load_file
+    from transformers import AutoModelForCausalLM, Qwen3_5ForConditionalGeneration
+
+    base, full, merged = tmp_path / "base", tmp_path / "full", tmp_path / "merged"
+    tiny_qwen35(base)
+    data = tmp_path / "data.jsonl"
+    data.write_text("\n".join(json.dumps(EXAMPLE) for _ in range(3)) + "\n")
+    env = {**os.environ, "WANDB_MODE": "offline", "WANDB_DIR": str(tmp_path), "WANDB_SILENT": "true"}
+
+    def run(*args):
+        return subprocess.run([sys.executable, *args], cwd=AI, check=True, capture_output=True, text=True, env=env)
+
+    trained = run("scripts/train_lora.py", "--full", "--base", str(base), "--data", str(data), "--out", str(full),
+                  "--max-steps", "3", "--accum", "1", "--lr", "0.01")
+    assert "Saved the fully fine-tuned weights" in trained.stdout and "logging failed" not in trained.stdout
+    assert "Full fine-tuning:" in trained.stdout and "weights changed by" in trained.stdout
+    summary = json.loads((full / "train_summary.json").read_text())
+    assert summary["mode"] == "full" and summary["rank"] is None and summary["weight_change"]["by_part"]["all"] > 0
+    weights = load_file(full / "full_weights.safetensors")
+    assert "model.embed_tokens.weight" not in weights  # frozen by default (it is also the output layer)
+    assert all(t.dtype == torch.bfloat16 for t in weights.values())
+    merging = run("scripts/merge_lora.py", "--base", str(base), "--adapter", str(full), "--out", str(merged))
+    assert f"Merged {len(weights)} weights (full fine-tune" in merging.stdout
+
+    ids = torch.tensor([[1, 500, 2000, 30000, 77, 248000, 9]])
+    before = logits(Qwen3_5ForConditionalGeneration.from_pretrained(base, dtype=torch.float32).eval(), ids)
+    text = AutoModelForCausalLM.from_pretrained(base, dtype=torch.float32)
+    missing, unexpected = text.load_state_dict({k: v.float() for k, v in weights.items()}, strict=False)
+    assert not unexpected and all("embed_tokens" in k or k == "lm_head.weight" for k in missing)
+    trained_logits = logits(text.eval(), ids)
+    after = logits(Qwen3_5ForConditionalGeneration.from_pretrained(merged, dtype=torch.float32).eval(), ids)
+    change = (trained_logits - before).abs().max().item()
+    assert change > 0.05  # training changed the model...
+    assert (after - trained_logits).abs().max().item() < 1e-4  # ...and the full model has exactly the trained weights
+
+    old, new = checkpoint_weights(base), checkpoint_weights(merged)
+    assert set(old) == set(new) and all(new[k].dtype == old[k].dtype for k in old)
+    changed = {k for k in old if not torch.equal(old[k], new[k])}
+    assert changed and all(k.startswith("model.language_model.") for k in changed)
+    assert not any("visual" in k or k.startswith("mtp") or "embed_tokens" in k for k in changed)
+    assert json.loads((merged / "steady_merge.json").read_text())["mode"] == "full"
