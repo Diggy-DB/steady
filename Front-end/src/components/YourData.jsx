@@ -62,7 +62,7 @@ function YourData() {
     <>
       {error && <Alert>{error}</Alert>}
       <div className="cal-part">
-        <h3 className="cal-h">Download my data</h3>
+        <h4 className="cal-h">Download my data</h4>
         <p>Everything Steady keeps about you, in one file: profile, calendar, tasks, journal, chats, goals, focus time,
           suggestions, feedback, and what the AI remembers.</p>
         <button type="button" className="btn surface" style={{ alignSelf: "flex-start" }} onClick={download} disabled={busy !== ""}>
@@ -70,7 +70,7 @@ function YourData() {
         </button>
       </div>
       <form className="cal-part" onSubmit={remove}>
-        <h3 className="cal-h">Delete my account</h3>
+        <h4 className="cal-h">Delete my account</h4>
         <p>Deletes your account and everything above, for good. This can't be undone.</p>
         <div className="field">
           <label htmlFor="confirm-delete">Type DELETE to confirm</label>

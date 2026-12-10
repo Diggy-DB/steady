@@ -141,85 +141,105 @@ function Settings({ profile, email, onSaved, onCalendarChanged }) {
       </div>
       {error && <Alert>{error}</Alert>}
 
-      <main className="settings-grid">
-        <Card title="Profile" color="yellow" className="slam slam-2">
-          <div className="row2">
-            <Field label="First name" autoComplete="given-name" value={form.first_name} onChange={(e) => set("first_name", e.target.value)} />
-            <Field label="Last name" autoComplete="family-name" value={form.last_name} onChange={(e) => set("last_name", e.target.value)} />
-          </div>
-          <Field label="Email" value={email ?? ""} readOnly aria-readonly="true" hint="The email you sign in with." />
-          <TimezoneSelect value={form.timezone} onChange={(v) => set("timezone", v)}
-            hint="Your daily overview and every time Steady suggests use this timezone." />
-        </Card>
-
-        <Card title="Preferred working time" color="blue" className="slam slam-2">
-          <WorkTimeChoice value={form.preferred_work_time} onChange={(v) => set("preferred_work_time", v)} />
-          <p className="hint">A preference, not a rule. Steady tries to follow it.</p>
-        </Card>
-
-        <Card title="Hard constraints" color="purple" icon={<Lock />} className="slam slam-3"
-          actions={!addingCommitment && (
-            <button type="button" className="btn small surface" onClick={() => setAddingCommitment(true)}><Plus width={16} height={16} /> Add</button>
-          )}>
-          {commitmentError && <Alert action={<button type="button" className="btn small surface" onClick={reloadCommitments}>Try again</button>}>{commitmentError}</Alert>}
-          {commitments === null ? (
-            <Skeleton height={70} />
-          ) : commitments.length === 0 ? (
-            <p className="empty">No fixed commitments yet. Add your classes, shifts and appointments.</p>
-          ) : (
-            <ul className="constraint-list">
-              {commitments.map((c) => <CommitmentRow key={c.id} commitment={c} onRemove={() => removeCommitment(c)} />)}
-            </ul>
-          )}
-          {addingCommitment && <CommitmentForm onAdd={addCommitment} busy={busyCommitment} />}
-          <p className="hint">Steady never suggests moving these. They're saved as soon as you add or remove them.</p>
-        </Card>
-
-        <Card title="Hobbies & priorities" color="pink" className="slam slam-3">
-          <PriorityPicker options={PRIORITY_OPTIONS} value={form.priorities} onChange={(v) => set("priorities", v)} />
-          <Field label="Other hobbies (separated by commas)" value={form.hobbies} onChange={(e) => set("hobbies", e.target.value)}
-            placeholder="Soccer, guitar, cooking" />
-        </Card>
-
-        <Card title="About you" color="orange" className="slam slam-4">
-          <Field label="Anything Steady should know about you?" as="textarea" maxLength={1000} value={form.additional_information}
-            onChange={(e) => set("additional_information", e.target.value)}
-            hint="For example, what motivates you to study. Used to personalize feedback." />
-        </Card>
-
-        <Card title="Reminders" color="yellow" icon={<Calendar />} className="slam slam-4" bodyClass="cal-body" id="reminders">
-          <Reminders />
-        </Card>
-
-        <Card title="Weekly goals" color="green" icon={<Check />} className="slam slam-4" bodyClass="cal-body" id="weekly-goals">
-          <WeeklyGoals />
-        </Card>
-
-        <Card title="Calendar apps" color="blue" icon={<Calendar />} className="slam slam-4" bodyClass="cal-body" id="calendar-apps">
-          <CalendarApps userId={profile.user_id} onCalendarChanged={onCalendarChanged} />
-        </Card>
-
-        <Card title="Your data" color="pink" icon={<Lock />} className="slam slam-4" bodyClass="cal-body" id="your-data">
-          <YourData />
-        </Card>
-
-        <Card title="Appearance & account" color="green" className="slam slam-4">
-          <div className="field">
-            <span className="field-label" id="theme-label">Theme</span>
-            <div className="segmented" role="group" aria-labelledby="theme-label">
-              <button type="button" aria-pressed={theme === "light"} onClick={() => setTheme("light")}><Sun /> Light</button>
-              <button type="button" aria-pressed={theme === "dark"} onClick={() => setTheme("dark")}><Moon /> Dark</button>
+      <main className="settings-sections">
+        <section className="settings-section" aria-labelledby="settings-you">
+          <h2 className="settings-section-title" id="settings-you">You</h2>
+          <div className="settings-cols">
+            <div className="settings-col">
+              <Card title="Profile" headingLevel={3} color="yellow" className="slam slam-2">
+                <div className="row2">
+                  <Field label="First name" autoComplete="given-name" value={form.first_name} onChange={(e) => set("first_name", e.target.value)} />
+                  <Field label="Last name" autoComplete="family-name" value={form.last_name} onChange={(e) => set("last_name", e.target.value)} />
+                </div>
+                <Field label="Email" value={email ?? ""} readOnly aria-readonly="true" hint="The email you sign in with." />
+                <TimezoneSelect value={form.timezone} onChange={(v) => set("timezone", v)}
+                  hint="Your daily overview and every time Steady suggests use this timezone." />
+              </Card>
+              <Card title="About you" headingLevel={3} color="orange" className="slam slam-4">
+                <Field label="Anything Steady should know about you?" as="textarea" maxLength={1000} value={form.additional_information}
+                  onChange={(e) => set("additional_information", e.target.value)}
+                  hint="For example, what motivates you to study. Used to personalize feedback." />
+              </Card>
+            </div>
+            <div className="settings-col">
+              <Card title="Preferred working time" headingLevel={3} color="blue" className="slam slam-2">
+                <WorkTimeChoice value={form.preferred_work_time} onChange={(v) => set("preferred_work_time", v)} />
+                <p className="hint">A preference, not a rule. Steady tries to follow it.</p>
+              </Card>
+              <Card title="Hobbies & priorities" headingLevel={3} color="pink" className="slam slam-3">
+                <PriorityPicker options={PRIORITY_OPTIONS} value={form.priorities} onChange={(v) => set("priorities", v)} />
+                <Field label="Other hobbies (separated by commas)" value={form.hobbies} onChange={(e) => set("hobbies", e.target.value)}
+                  placeholder="Soccer, guitar, cooking" />
+              </Card>
             </div>
           </div>
-          <p className="privacy-note"><Lock /> Your calendar, tasks, journal and AI history are visible only to you.</p>
-          <button type="button" className="btn surface" style={{ alignSelf: "flex-start" }} onClick={() => setShowMemories(true)}>
-            <Brain width={18} height={18} /> What Steady remembers
-          </button>
-          <div className="account-row">
-            <p>Signed in as <strong>{email}</strong></p>
-            <button type="button" className="btn surface" onClick={() => supabase.auth.signOut()}><LogOut width={18} height={18} /> Log out</button>
+        </section>
+
+        <section className="settings-section" aria-labelledby="settings-week">
+          <h2 className="settings-section-title" id="settings-week">Your week</h2>
+          <div className="settings-cols">
+            <div className="settings-col">
+              <Card title="Hard constraints" headingLevel={3} color="purple" icon={<Lock />} className="slam slam-3"
+                actions={!addingCommitment && (
+                  <button type="button" className="btn small surface" onClick={() => setAddingCommitment(true)}><Plus width={16} height={16} /> Add</button>
+                )}>
+                {commitmentError && <Alert action={<button type="button" className="btn small surface" onClick={reloadCommitments}>Try again</button>}>{commitmentError}</Alert>}
+                {commitments === null ? (
+                  <Skeleton height={70} />
+                ) : commitments.length === 0 ? (
+                  <p className="empty">No fixed commitments yet. Add your classes, shifts and appointments.</p>
+                ) : (
+                  <ul className="constraint-list">
+                    {commitments.map((c) => <CommitmentRow key={c.id} commitment={c} onRemove={() => removeCommitment(c)} />)}
+                  </ul>
+                )}
+                {addingCommitment && <CommitmentForm onAdd={addCommitment} busy={busyCommitment} />}
+                <p className="hint">Steady never suggests moving these. They're saved as soon as you add or remove them.</p>
+              </Card>
+              <Card title="Weekly goals" headingLevel={3} color="green" icon={<Check />} className="slam slam-4" bodyClass="cal-body" id="weekly-goals">
+                <WeeklyGoals />
+              </Card>
+              <Card title="Reminders" headingLevel={3} color="yellow" icon={<Calendar />} className="slam slam-4" bodyClass="cal-body" id="reminders">
+                <Reminders />
+              </Card>
+            </div>
+            <div className="settings-col">
+              <Card title="Calendar apps" headingLevel={3} color="blue" icon={<Calendar />} className="slam slam-4" bodyClass="cal-body" id="calendar-apps">
+                <CalendarApps userId={profile.user_id} onCalendarChanged={onCalendarChanged} />
+              </Card>
+            </div>
           </div>
-        </Card>
+        </section>
+
+        <section className="settings-section" aria-labelledby="settings-account">
+          <h2 className="settings-section-title" id="settings-account">Privacy & account</h2>
+          <div className="settings-cols">
+            <div className="settings-col">
+              <Card title="Your data" headingLevel={3} color="pink" icon={<Lock />} className="slam slam-4" bodyClass="cal-body" id="your-data">
+                <YourData />
+              </Card>
+            </div>
+            <div className="settings-col">
+              <Card title="Appearance & account" headingLevel={3} color="green" className="slam slam-4">
+                <div className="field">
+                  <span className="field-label" id="theme-label">Theme</span>
+                  <div className="segmented" role="group" aria-labelledby="theme-label">
+                    <button type="button" aria-pressed={theme === "light"} onClick={() => setTheme("light")}><Sun /> Light</button>
+                    <button type="button" aria-pressed={theme === "dark"} onClick={() => setTheme("dark")}><Moon /> Dark</button>
+                  </div>
+                </div>
+                <p className="privacy-note"><Lock /> Your calendar, tasks, journal and AI history are visible only to you.</p>
+                <button type="button" className="btn surface" style={{ alignSelf: "flex-start" }} onClick={() => setShowMemories(true)}>
+                  <Brain width={18} height={18} /> What Steady remembers
+                </button>
+                <div className="account-row">
+                  <p>Signed in as <strong>{email}</strong></p>
+                  <button type="button" className="btn surface" onClick={() => supabase.auth.signOut()}><LogOut width={18} height={18} /> Log out</button>
+                </div>
+              </Card>
+            </div>
+          </div>
+        </section>
       </main>
 
       {status === "dirty" && (

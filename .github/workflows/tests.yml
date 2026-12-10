@@ -32,6 +32,10 @@ jobs:
         env:
           MEMORY: "off"
           VOICE: "off"
+          # There's no ai/.env here; the tests never call a model, but creating the client needs these set.
+          LLM_BASE_URL: http://127.0.0.1:9/v1
+          LLM_API_KEY: unused
+          LLM_MODEL: unused
 
   database:
     name: Database (migrations and calendar link)
@@ -51,7 +55,7 @@ jobs:
 
   website:
     name: Website (lint, build, browser tests)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Playwright 1.56's --with-deps knows this Ubuntu's packages
     defaults:
       run:
         working-directory: Front-end

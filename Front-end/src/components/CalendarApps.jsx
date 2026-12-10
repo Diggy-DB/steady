@@ -148,7 +148,7 @@ function CalendarApps({ userId, onCalendarChanged = () => {} }) {
       {done && <p className="cal-done" role="status"><Check width={16} height={16} /> {done}</p>}
 
       <div className="cal-part">
-        <h3 className="cal-h">Import a calendar</h3>
+        <h4 className="cal-h">Import a calendar</h4>
         <p>
           See your Google, Apple, Outlook, D2L or Canvas calendar in Steady (due dates come in as tasks). The AI plans
           around those events and never moves them;
@@ -211,7 +211,7 @@ function CalendarApps({ userId, onCalendarChanged = () => {} }) {
       </div>
 
       <div className="cal-part">
-        <h3 className="cal-h">Your calendar link</h3>
+        <h4 className="cal-h">Your calendar link</h4>
         <p>See your Steady events and due dates in Apple Calendar, Google Calendar or Outlook. They update by themselves.</p>
         {link === undefined ? (
           <Skeleton height={44} />
@@ -245,7 +245,7 @@ function CalendarApps({ userId, onCalendarChanged = () => {} }) {
       </div>
 
       <div className="cal-part">
-        <h3 className="cal-h">Google account</h3>
+        <h4 className="cal-h">Google account</h4>
         {identities === null ? (
           <Skeleton height={44} />
         ) : google ? (
