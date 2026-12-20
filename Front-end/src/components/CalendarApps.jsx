@@ -232,6 +232,11 @@ function CalendarApps({ userId, onCalendarChanged = () => {} }) {
               Anyone with this link can see your events and due dates, so keep it to yourself. Apple Calendar checks for
               changes about every hour; Google Calendar can take up to a day.
             </p>
+            <p className="hint">
+              If a browser page opens instead of Apple Calendar (another app is set as your calendar app): copy the link,
+              then in Apple Calendar on your Mac choose <em>File</em> › <em>New Calendar Subscription</em> and paste it.
+              Pick <em>iCloud</em> as its location to see it on your iPhone too.
+            </p>
             <div className="btn-row">
               <button type="button" className="btn small surface" onClick={renew} disabled={busy === "link"}>Make a new link</button>
               <button type="button" className="btn small surface" onClick={turnOff} disabled={busy === "link"}>Turn off</button>
