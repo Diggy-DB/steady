@@ -22,7 +22,7 @@ const shortTimes = (event) => ({
 export async function loadMonth(year, month) {
   const first = dateString(year, month, 1);
   const last = dateString(year, month, new Date(year, month + 1, 0).getDate());
-  const [events, repeating, tasks, journals] = await Promise.all([
+  const [events, repeating, tasks, journals, checks] = await Promise.all([
     // (by end_date: an event from the night before the 1st that runs past midnight shows on the 1st too)
     supabase.from("calendar_events").select("*").is("recurrence_rule", null)
       .gte("end_date", first).lte("start_date", last).order("start_date").order("start_time"),
@@ -30,11 +30,14 @@ export async function loadMonth(year, month) {
     supabase.from("calendar_events").select("*").not("recurrence_rule", "is", null).lte("start_date", last),
     supabase.from("tasks").select("*").gte("date", first).lte("date", last).order("date"),
     supabase.from("journals").select("*").gte("date", first).lte("date", last),
+    // Events ticked off in the to-do list, one row per event and day.
+    supabase.from("event_checks").select("event_id, date").gte("date", first).lte("date", last),
   ]);
   const all = [...check(events), ...check(repeating).flatMap((row) => expandEvent(row, first, last))]
     .map(shortTimes)
     .sort((a, b) => (a.start_date + a.start_time).localeCompare(b.start_date + b.start_time));
-  return { events: all, tasks: check(tasks), journals: check(journals) };
+  // (before the event_checks migration is applied, no ticks rather than no month)
+  return { events: all, tasks: check(tasks), journals: check(journals), checks: checks.error ? [] : checks.data };
 }
 
 // The signed-in user's profile (public.users). The database made it at sign-up, from the sign-up form.
@@ -80,6 +83,17 @@ export async function updateTask(taskId, changes) {
 
 export async function deleteTask(taskId) {
   check(await supabase.from("tasks").delete().eq("task_id", taskId));
+}
+
+// Tick a calendar event off in the to-do list on one day (each day of a weekly class on its own), or untick it.
+// Ticking twice (a double click) is fine: the second one is ignored.
+export async function tickEvent(eventId, date) {
+  check(await supabase.from("event_checks").upsert({ event_id: eventId, date },
+    { onConflict: "user_id,event_id,date", ignoreDuplicates: true }));
+}
+
+export async function untickEvent(eventId, date) {
+  check(await supabase.from("event_checks").delete().eq("event_id", eventId).eq("date", date));
 }
 
 // One journal entry per day (the database enforces it): edit the day's entry if it
@@ -244,7 +258,7 @@ async function allRows(table, columns = "*", own = null, userId = null) {
 export const EXPORT_TABLES = {
   users: "*", calendar_events: "*", tasks: "*", journals: "*", ai_suggestions: "*", activity_log: "*",
   daily_overviews: "*", chat_conversations: "*", chat_messages: "*", ai_feedback: "*", weekly_goals: "*",
-  focus_sessions: "*", calendar_imports: "import_id, name, last_synced_at, last_error, created_at",
+  focus_sessions: "*", event_checks: "*", calendar_imports: "import_id, name, last_synced_at, last_error, created_at",
   // Study groups: the groups I'm in (not their invite codes), my membership, and the sessions I planned.
   study_groups: "group_id, name, created_at", group_members: ["*", "user_id"], group_sessions: ["*", "created_by"],
 };

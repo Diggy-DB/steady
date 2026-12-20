@@ -336,9 +336,16 @@ const CHIP = { NOT_STARTED: ["To do", ""], IN_PROGRESS: ["Doing", "doing"], COMP
 
 const focusedText = (minutes) => (minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60 ? `${minutes % 60} min` : ""}`.trim() : `${minutes} min`);
 
-export function TaskList({ date, tasks, onUpdateTask, onDeleteTask, onAddTask, adding, setAdding, focused = {} }) {
+// The day's to-do list: its calendar events first, at their times (they stay in the calendar too; ticking one off
+// changes nothing there), then its tasks (which aren't in the calendar: they can be done any time that day).
+export function TaskList({
+  date, tasks, events = [], checks = [], onTickEvent, onUpdateTask, onDeleteTask, onAddTask, adding, setAdding, focused = {},
+}) {
   const mine = tasks.filter((t) => t.date === date);
-  const done = mine.filter((t) => t.status === "COMPLETED").length;
+  const dayEvents = onTickEvent ? eventsOn(events, date) : [];
+  const ticked = new Set(checks.filter((c) => c.date === date).map((c) => String(c.event_id)));
+  const total = dayEvents.length + mine.length;
+  const done = mine.filter((t) => t.status === "COMPLETED").length + dayEvents.filter((e) => ticked.has(String(e.event_id))).length;
   const [name, setName] = useState("");
   const [details, setDetails] = useState("");
 
@@ -354,16 +361,35 @@ export function TaskList({ date, tasks, onUpdateTask, onDeleteTask, onAddTask, a
 
   return (
     <>
-      {mine.length > 0 && (
+      {total > 0 && (
         <div className="progress-row">
-          <ProgressBar value={done} max={mine.length} label={`${done} of ${mine.length} tasks done`} />
-          <span className="mono">{done}/{mine.length} DONE</span>
+          <ProgressBar value={done} max={total} label={`${done} of ${total} done`} />
+          <span className="mono">{done}/{total} DONE</span>
         </div>
       )}
-      {mine.length === 0 ? (
+      {total === 0 ? (
         <p className="empty">No tasks yet. Add one or ask Steady.</p>
       ) : (
         <ul className="task-list">
+          {dayEvents.map((e) => {
+            const isDone = ticked.has(String(e.event_id));
+            return (
+              <li key={`event-${e.event_id}`} className={`task-row ${isDone ? "done" : ""}`}>
+                <button type="button" className="check-btn" onClick={() => onTickEvent(e.event_id, date, !isDone)}
+                  aria-label={`${e.name}, ${span(e)}: ${isDone ? "Done" : "To do"}. Change status`}>
+                  <span className={`check ${isDone ? "done" : ""}`}><Check /></span>
+                </button>
+                <span className="task-main">
+                  <span className="task-name">{e.name}</span>
+                  <span className="task-desc">{span(e)}</span>
+                </span>
+                <span className="task-side">
+                  <span className="tag fill-blue" title="From your calendar: it stays there too">Event</span>
+                  <span className={`status-chip ${isDone ? "done" : ""}`}>{isDone ? "Done" : "To do"}</span>
+                </span>
+              </li>
+            );
+          })}
           {mine.map((t) => {
             const [label, cls] = CHIP[t.status] ?? CHIP.NOT_STARTED;
             return (

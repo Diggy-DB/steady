@@ -79,8 +79,9 @@ const tables = (await db.query(`select string_agg(tablename, ', ' order by table
 const DEC3 = ["ai_feedback", "chat_conversations", "chat_messages", "focus_sessions", "weekly_goals"];
 const REMINDERS = process.argv.length > 10 ? ["push_subscriptions", "reminder_settings"] : [];
 const GROUPS = process.argv.length > 11 ? ["group_members", "group_sessions", "study_groups"] : [];
+const CHECKS = process.argv.length > 12 ? ["event_checks"] : [];
 const planned = process.argv.length > 9
-  ? [...REMINDERS, ...GROUPS, "activity_log", "ai_suggestions", "calendar_events", "calendar_feeds", "calendar_imports", "daily_overviews",
+  ? [...REMINDERS, ...GROUPS, ...CHECKS, "activity_log", "ai_suggestions", "calendar_events", "calendar_feeds", "calendar_imports", "daily_overviews",
      "journals", "tasks", "users", ...DEC3].sort().join(", ")
   : process.argv.length > 8  // the seventh migration adds calendar_imports
   ? "activity_log, ai_suggestions, calendar_events, calendar_feeds, calendar_imports, daily_overviews, journals, tasks, users"
@@ -619,6 +620,35 @@ if (process.argv.length > 11) {
   await as(db, G, `select public.delete_my_account()`);
   check("an owner who deletes their account leaves the group to the others", (await one(H, `select role from public.group_members
     where group_id = ${kept.group_id}`)).role === "owner");
+}
+
+// Calendar events in the to-do list (eleventh migration): ticking an event off, one day at a time.
+if (process.argv.length > 12) {
+  const E = "77777777-0000-0000-0000-000000000001", F = "77777777-0000-0000-0000-000000000002";
+  await db.exec(`set role supabase_auth_admin`);
+  await db.exec(`insert into auth.users (id, email) values ('${E}', 'e@example.com'), ('${F}', 'f@example.com')`);
+  await db.exec(`reset role`);
+  const weekly = (await as(db, E, `insert into public.calendar_events (name, start_date, start_time, end_date, end_time, recurrence_rule)
+    values ('CSE 232 lecture', '2026-12-01', '10:00', '2026-12-01', '11:20', 'FREQ=WEEKLY;BYDAY=TU,TH') returning event_id`)).rows[0].event_id;
+  const tick = (user, day, event = weekly) => as(db, user, `insert into public.event_checks (event_id, date) values ($1, $2)`, [event, day]);
+  await tick(E, "2026-12-15");
+  await tick(E, "2026-12-17");
+  const mine = (await as(db, E, `select user_id, date::text from public.event_checks order by date`)).rows;
+  check("each day of a weekly class is ticked on its own", mine.length === 2 && mine[0].user_id === E && mine[1].date === "2026-12-17");
+  check("the same day can't be ticked twice", await fails(tick(E, "2026-12-15")));
+  check("ticks are private", (await as(db, F, `select * from public.event_checks`)).rows.length === 0);
+  check("no ticking someone else's event", await fails(tick(F, "2026-12-15")));
+  check("no ticks in someone else's name", await fails(as(db, F,
+    `insert into public.event_checks (user_id, event_id, date) values ('${E}', $1, '2026-12-22')`, [weekly])));
+  check("another user can't untick", (await as(db, F, `delete from public.event_checks`)).affectedRows === 0);
+  check("unticking a day leaves the others", (await as(db, E, `delete from public.event_checks where event_id = $1 and date = '2026-12-15'`,
+    [weekly])).affectedRows === 1 && (await as(db, E, `select * from public.event_checks`)).rows.length === 1);
+  check("signed-out visitors can't read ticks", await fails(db.query(`set role anon; select * from public.event_checks`)).then(async (r) => {
+    await db.exec(`reset role`);
+    return r;
+  }));
+  await as(db, E, `delete from public.calendar_events where event_id = $1`, [weekly]);
+  check("deleting the event takes its ticks with it", (await db.query(`select count(*)::int as n from public.event_checks`)).rows[0].n === 0);
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nAll checks passed");

@@ -26,6 +26,8 @@ import {
   loadProfile,
   saveJournal,
   saveProfile,
+  tickEvent,
+  untickEvent,
   updateTask,
 } from "./lib/data";
 
@@ -36,7 +38,7 @@ function App() {
   const route = useRoute();
   const [session, setSession] = useState(undefined); // undefined = still checking
   const [shown, setShown] = useState({ year: today.getFullYear(), month: today.getMonth() });
-  const [data, setData] = useState({ events: [], tasks: [], journals: [] });
+  const [data, setData] = useState({ events: [], tasks: [], journals: [], checks: [] });
   const [error, setError] = useState("");
   const [profile, setProfile] = useState(null);
   const [suggestions, setSuggestions] = useState([]);
@@ -235,6 +237,19 @@ function App() {
     }
   }
 
+  // A calendar event ticked off (or not) in the day's to-do list. It shows at once and goes back if saving fails.
+  async function handleTickEvent(eventId, date, done) {
+    const others = (checks) => checks.filter((c) => !(String(c.event_id) === String(eventId) && c.date === date));
+    const show = (ticked) => setData((d) => ({ ...d, checks: ticked ? [...others(d.checks), { event_id: eventId, date }] : others(d.checks) }));
+    show(done);
+    try {
+      await (done ? tickEvent(eventId, date) : untickEvent(eventId, date));
+    } catch (err) {
+      show(!done);
+      setError(err.message);
+    }
+  }
+
   async function handleSaveJournal(date, information, journalId) {
     try {
       const saved = await saveJournal(date, information, journalId);
@@ -322,6 +337,7 @@ function App() {
         onAddTask: handleAddTask,
         onUpdateTask: handleUpdateTask,
         onDeleteTask: handleDeleteTask,
+        onTickEvent: handleTickEvent,
         onSaveJournal: handleSaveJournal,
         onDeleteJournal: handleDeleteJournal,
       }}

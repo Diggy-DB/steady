@@ -6,7 +6,7 @@ import { Agenda, JournalView, TaskList } from "./Day";
 import { suggestionDay } from "../../lib/suggestions";
 
 // Phone: the selected day in a bottom sheet with Calendar / Tasks / Journal tabs (the old day pop-up's tabs).
-function DaySheet({ date, title, events, tasks, journals, suggestions, onAnswer, onOpenEvent, onAddEvent, handlers, onClose }) {
+function DaySheet({ date, title, events, tasks, checks, journals, suggestions, onAnswer, onOpenEvent, onAddEvent, handlers, onClose }) {
   const [tab, setTab] = useState("calendar");
   const [addingTask, setAddingTask] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -59,7 +59,7 @@ function DaySheet({ date, title, events, tasks, journals, suggestions, onAnswer,
           )}
           {tab === "tasks" && (
             <>
-              <TaskList date={date} tasks={tasks} adding={addingTask} setAdding={setAddingTask} {...handlers} />
+              <TaskList date={date} tasks={tasks} events={events} checks={checks} adding={addingTask} setAdding={setAddingTask} {...handlers} />
               {!addingTask && <button type="button" className="btn green full" onClick={() => setAddingTask(true)}><Plus width={18} height={18} /> Add task</button>}
             </>
           )}

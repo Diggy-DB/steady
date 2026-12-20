@@ -117,6 +117,8 @@ function Home({
   if (phone) {
     const dayEvents = eventsOn(data.events, selectedDate);
     const dayTasks = data.tasks.filter((t) => t.date === selectedDate);
+    const dayDone = dayTasks.filter((t) => t.status === "COMPLETED").length
+      + dayEvents.filter((e) => data.checks.some((c) => c.date === selectedDate && String(c.event_id) === String(e.event_id))).length;
     const daySuggestions = pending.filter((s) => s.status === "PENDING" && suggestionDay(s) === selectedDate);
     return (
       <div className="home">
@@ -131,14 +133,14 @@ function Home({
           <h2 id="day-card-title">{dayTitle}</h2>
           <div className="chips">
             <span className="tag chip fill-blue">{dayEvents.length} event{dayEvents.length === 1 ? "" : "s"}</span>
-            <span className="tag chip fill-green">{dayTasks.filter((t) => t.status === "COMPLETED").length}/{dayTasks.length} tasks done</span>
+            <span className="tag chip fill-green">{dayDone}/{dayEvents.length + dayTasks.length} done</span>
             {daySuggestions.length > 0 && <span className="tag chip fill-purple">{daySuggestions.length} suggestion{daySuggestions.length === 1 ? "" : "s"}</span>}
           </div>
           <button type="button" className="btn full" onClick={() => setSheetOpen(true)}>Open this day →</button>
         </Box>
         <Box className="day-card slam slam-3"><PlanWeek onPlanned={planned} /></Box>
         {sheetOpen && (
-          <DaySheet date={selectedDate} title={dayTitle} events={data.events} tasks={data.tasks} journals={data.journals}
+          <DaySheet date={selectedDate} title={dayTitle} events={data.events} tasks={data.tasks} checks={data.checks} journals={data.journals}
             suggestions={pending.filter((s) => s.status === "PENDING" || answers[s.suggestion_id])} onAnswer={answer}
             onOpenEvent={setOpenEvent} onAddEvent={() => setAddingEvent(true)} handlers={taskHandlers} onClose={() => setSheetOpen(false)} />
         )}
@@ -198,7 +200,8 @@ function Home({
         <div className="stack">
           <Card title="Tasks" color="green" className="slam slam-5"
             actions={<button type="button" className="btn small surface" onClick={() => setAddingTask(true)}><Plus width={16} height={16} /> Task</button>}>
-            <TaskList date={selectedDate} tasks={data.tasks} adding={addingTask} setAdding={setAddingTask} {...taskHandlers} />
+            <TaskList date={selectedDate} tasks={data.tasks} events={data.events} checks={data.checks} adding={addingTask}
+              setAdding={setAddingTask} {...taskHandlers} />
           </Card>
           <Box className="with-header journal-card slam slam-5" aria-labelledby="journal-title">
             <div className="card-header">
