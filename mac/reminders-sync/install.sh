@@ -23,17 +23,25 @@ fi
 swift build -c release --package-path "$HERE" 2>&1 | grep -v "ld: warning: search path" || true
 test -x "$HERE/.build/release/steady-reminders-sync"
 
-# A fresh copy each time (replacing the file under a running program can crash it), signed for this Mac only.
-# macOS asks to allow Reminders again after each rebuild: the permission belongs to this exact build.
+# Signed for this Mac only. macOS asks to allow Reminders again after each new build (the permission belongs to that
+# exact build), so an unchanged build isn't reinstalled. Signing gives the same file each time, so compare signed copies.
 BUILD="$(mktemp -d)/Steady Reminders Sync.app"
 mkdir -p "$BUILD/Contents/MacOS"
 cp "$HERE/.build/release/steady-reminders-sync" "$BUILD/Contents/MacOS/"
 cp "$HERE/Info.plist" "$BUILD/Contents/Info.plist"
-codesign --force --sign - --identifier "$LABEL" "$BUILD"
-mkdir -p "$HOME/Applications"
-rm -rf "$APP"
-mv "$BUILD" "$APP"
-echo "Installed $APP"
+codesign --force --sign - --identifier "$LABEL" "$BUILD" 2>/dev/null
+CHANGED=0
+if cmp -s "$BUILD/Contents/MacOS/steady-reminders-sync" "$APP/Contents/MacOS/steady-reminders-sync" \
+   && cmp -s "$BUILD/Contents/Info.plist" "$APP/Contents/Info.plist"; then
+  echo "The app is up to date (same build, so Reminders stays allowed)"
+  rm -rf "$BUILD"
+else
+  mkdir -p "$HOME/Applications"
+  rm -rf "$APP"  # a fresh copy: replacing the file under a running program can crash it
+  mv "$BUILD" "$APP"
+  CHANGED=1
+  echo "Installed $APP (a new build: allow Reminders again with: open \"$APP\" --args allow)"
+fi
 
 # Settings: the website's Supabase address and public anon key (from Front-end/.env.local). Never an admin key.
 if [ ! -f "$SUPPORT/config.json" ]; then
@@ -47,7 +55,8 @@ if [ ! -f "$SUPPORT/config.json" ]; then
   echo "Wrote $SUPPORT/config.json"
 fi
 
-if [ "${1:-}" = "--start" ] || launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+# (Re)start it: when asked, or when it's running and there's a new build.
+if [ "${1:-}" = "--start" ] || { [ "$CHANGED" = 1 ] && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }; then
   mkdir -p "$HOME/Library/Logs/steady" "$HOME/Library/LaunchAgents"
   cat > "$AGENT" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -67,6 +76,10 @@ if [ "${1:-}" = "--start" ] || launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1;
 </dict></plist>
 PLIST
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  for _ in $(seq 1 40); do  # wait until the old one has stopped, or starting the new one fails
+    launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break
+    sleep 0.25
+  done
   launchctl bootstrap "$DOMAIN" "$AGENT"
   echo "Running in the background. Log: ~/Library/Logs/steady/reminders-sync.log"
 fi

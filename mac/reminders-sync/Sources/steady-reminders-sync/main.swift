@@ -4,7 +4,8 @@
 //
 //   connect      sign in to Steady with Google (once)
 //   allow        let it use Reminders (macOS asks; run it as the app: open "Steady Reminders Sync.app" --args allow)
-//   once         sync once and say what changed (--dry-run: only say what it would change)
+//   once         sync once and say what changed (--dry-run: only say what it would change; with --day 2027-01-04,
+//                as if it were that day)
 //   run          sync every minute, and soon after Reminders changes (what the background agent runs)
 //   status       signed in? allowed? last sync?
 //   disconnect   forget the Steady login
@@ -112,7 +113,7 @@ case "once":
         let syncer = try makeSyncer()
         guard await ensureAccess(syncer.reminders) else { fail("not allowed to use Reminders; run allow first") }
         let dryRun = arguments.contains("--dry-run")
-        let lines = try await syncer.pass(dryRun: dryRun)
+        let lines = try await syncer.pass(dryRun: dryRun, day: option("--day"))
         for line in lines { log(line) }
         if lines.isEmpty { log(dryRun ? "Nothing to change" : "In sync: nothing to change") }
     } catch { fail("\(error)") }

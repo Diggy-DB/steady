@@ -67,12 +67,19 @@ struct Session: Codable {
     func save() throws { try Paths.write(try JSONEncoder().encode(self), to: Paths.session) }
 }
 
-/// Where tasks come from: Steady itself, or a file (for trying the app out without touching the real to-do list).
+/// Where tasks and events come from: Steady itself, or a file (for trying the app out without touching the real
+/// to-do list).
 protocol TaskBackend {
+    /// Tasks from that day on, tasks that aren't done (however old), and the ones already linked.
     func tasks(from day: String, including ids: [Int64]) async throws -> [SteadyTask]
     func update(_ change: TaskChange) async throws
     func create(_ fields: Fields) async throws -> Int64
     func delete(_ id: Int64) async throws
+    /// Events that may happen on that day: repeating ones, and one-off ones going on then.
+    func events(on day: String) async throws -> [SteadyEvent]
+    /// The events ticked off on that day.
+    func checks(on day: String) async throws -> Set<Int64>
+    func setCheck(_ check: EventCheck) async throws
 }
 
 final class SteadyBackend: TaskBackend {
@@ -90,8 +97,8 @@ final class SteadyBackend: TaskBackend {
     func tasks(from day: String, including ids: [Int64]) async throws -> [SteadyTask] {
         // Calendar-import tasks (Canvas, D2L, ...) follow their own calendar, so they stay out.
         var query = "rest/v1/tasks?select=task_id,name,date,status,updated_at&import_id=is.null"
-        query += ids.isEmpty ? "&date=gte.\(day)"
-            : "&or=(date.gte.\(day),task_id.in.(\(ids.map(String.init).joined(separator: ","))))"
+        query += "&or=(date.gte.\(day),status.neq.COMPLETED"
+            + (ids.isEmpty ? ")" : ",task_id.in.(\(ids.map(String.init).joined(separator: ","))))")
         let data = try await request("GET", query)
         guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             throw SyncError("Steady's task list wasn't a list")
@@ -127,6 +134,38 @@ final class SteadyBackend: TaskBackend {
 
     func delete(_ id: Int64) async throws {
         _ = try await request("DELETE", "rest/v1/tasks?task_id=eq.\(id)", prefer: "return=minimal")
+    }
+
+    func events(on day: String) async throws -> [SteadyEvent] {
+        let data = try await request("GET", "rest/v1/calendar_events?select=event_id,name,start_date,start_time,end_date,"
+                                     + "end_time,recurrence_rule&start_date=lte.\(day)&or=(recurrence_rule.not.is.null,end_date.gte.\(day))")
+        guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            throw SyncError("Steady's calendar wasn't a list")
+        }
+        return rows.compactMap { row in
+            guard let id = (row["event_id"] as? NSNumber)?.int64Value, let name = row["name"] as? String,
+                  let startDate = row["start_date"] as? String, let startTime = row["start_time"] as? String else { return nil }
+            return SteadyEvent(id: id, name: name, startDate: startDate, startTime: startTime,
+                               endDate: row["end_date"] as? String ?? startDate, endTime: row["end_time"] as? String ?? startTime,
+                               rule: row["recurrence_rule"] as? String)
+        }
+    }
+
+    func checks(on day: String) async throws -> Set<Int64> {
+        let data = try await request("GET", "rest/v1/event_checks?select=event_id&date=eq.\(day)")
+        let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] ?? []
+        return Set(rows.compactMap { ($0["event_id"] as? NSNumber)?.int64Value })
+    }
+
+    func setCheck(_ check: EventCheck) async throws {
+        if check.done {  // like the website: ticking twice is fine
+            let body = try JSONSerialization.data(withJSONObject: ["event_id": check.eventId, "date": check.date])
+            _ = try await request("POST", "rest/v1/event_checks?on_conflict=user_id,event_id,date", body: body,
+                                  prefer: "resolution=ignore-duplicates,return=minimal")
+        } else {
+            _ = try await request("DELETE", "rest/v1/event_checks?event_id=eq.\(check.eventId)&date=eq.\(check.date)",
+                                  prefer: "return=minimal")
+        }
     }
 
     /// The access token, refreshed a couple of minutes before it runs out (or now, if forced).
@@ -185,7 +224,8 @@ func timestamp(_ text: String) -> Date? {
     return format.date(from: trimmed)
 }
 
-/// Tasks in a JSON file, for trying the app out against a test list without touching the real to-do list.
+/// Tasks, events and ticks in a JSON file ({"tasks": [...], "events": [...], "checks": [...]}, rows like Steady's), for
+/// trying the app out against a test list without touching the real to-do list.
 final class FileBackend: TaskBackend {
     struct Row: Codable {
         var task_id: Int64
@@ -195,49 +235,92 @@ final class FileBackend: TaskBackend {
         var updated_at: Date?
     }
 
+    struct EventRow: Codable {
+        var event_id: Int64
+        var name: String
+        var start_date: String
+        var start_time: String
+        var end_date: String
+        var end_time: String
+        var recurrence_rule: String?
+    }
+
+    struct CheckRow: Codable, Equatable {
+        var event_id: Int64
+        var date: String
+    }
+
+    struct Contents: Codable {
+        var tasks: [Row] = []
+        var events: [EventRow]? = []
+        var checks: [CheckRow]? = []
+    }
+
     let url: URL
     init(url: URL) { self.url = url }
 
-    private func load() throws -> [Row] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
+    private func load() throws -> Contents {
+        guard let data = try? Data(contentsOf: url) else { return Contents() }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode([Row].self, from: data)
+        return try decoder.decode(Contents.self, from: data)
     }
 
-    private func save(_ rows: [Row]) throws {
+    private func save(_ contents: Contents) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(rows).write(to: url, options: .atomic)
+        try encoder.encode(contents).write(to: url, options: .atomic)
     }
 
     func tasks(from day: String, including ids: [Int64]) async throws -> [SteadyTask] {
-        try load().filter { $0.date >= day || ids.contains($0.task_id) }
+        try load().tasks.filter { $0.date >= day || $0.status != "COMPLETED" || ids.contains($0.task_id) }
             .map { SteadyTask(id: $0.task_id, name: $0.name, date: $0.date, status: $0.status, updatedAt: $0.updated_at) }
     }
 
     func update(_ change: TaskChange) async throws {
-        var rows = try load()
-        guard let i = rows.firstIndex(where: { $0.task_id == change.taskId }) else { return }
-        if let name = change.name { rows[i].name = name }
-        if let date = change.date { rows[i].date = date }
-        if let status = change.status { rows[i].status = status }
-        rows[i].updated_at = Date()
-        try save(rows)
+        var contents = try load()
+        guard let i = contents.tasks.firstIndex(where: { $0.task_id == change.taskId }) else { return }
+        if let name = change.name { contents.tasks[i].name = name }
+        if let date = change.date { contents.tasks[i].date = date }
+        if let status = change.status { contents.tasks[i].status = status }
+        contents.tasks[i].updated_at = Date()
+        try save(contents)
     }
 
     func create(_ fields: Fields) async throws -> Int64 {
-        var rows = try load()
-        let id = (rows.map(\.task_id).max() ?? 0) + 1
-        rows.append(Row(task_id: id, name: fields.name, date: fields.date,
-                        status: fields.done ? "COMPLETED" : "NOT_STARTED", updated_at: Date()))
-        try save(rows)
+        var contents = try load()
+        let id = (contents.tasks.map(\.task_id).max() ?? 0) + 1
+        contents.tasks.append(Row(task_id: id, name: fields.name, date: fields.date,
+                                  status: fields.done ? "COMPLETED" : "NOT_STARTED", updated_at: Date()))
+        try save(contents)
         return id
     }
 
     func delete(_ id: Int64) async throws {
-        try save(try load().filter { $0.task_id != id })
+        var contents = try load()
+        contents.tasks.removeAll { $0.task_id == id }
+        try save(contents)
+    }
+
+    func events(on day: String) async throws -> [SteadyEvent] {
+        (try load().events ?? []).map {
+            SteadyEvent(id: $0.event_id, name: $0.name, startDate: $0.start_date, startTime: $0.start_time,
+                        endDate: $0.end_date, endTime: $0.end_time, rule: $0.recurrence_rule)
+        }
+    }
+
+    func checks(on day: String) async throws -> Set<Int64> {
+        Set((try load().checks ?? []).filter { $0.date == day }.map(\.event_id))
+    }
+
+    func setCheck(_ check: EventCheck) async throws {
+        var contents = try load()
+        let row = CheckRow(event_id: check.eventId, date: check.date)
+        var checks = (contents.checks ?? []).filter { $0 != row }
+        if check.done { checks.append(row) }
+        contents.checks = checks
+        try save(contents)
     }
 }
 

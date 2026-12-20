@@ -29,13 +29,15 @@ public struct Reminder: Equatable, Sendable {
     public var date: String?  // its due day, if it has one
     public var done: Bool
     public var modifiedAt: Date?
+    public var time: String?  // "HH:mm", if it's due at a time
 
-    public init(id: String, title: String, date: String?, done: Bool, modifiedAt: Date? = nil) {
+    public init(id: String, title: String, date: String?, done: Bool, modifiedAt: Date? = nil, time: String? = nil) {
         self.id = id
         self.title = title
         self.date = date
         self.done = done
         self.modifiedAt = modifiedAt
+        self.time = time
     }
 }
 
@@ -69,12 +71,27 @@ public struct Link: Codable, Equatable, Sendable {
 public struct SyncState: Codable, Equatable, Sendable {
     public var listId: String?
     public var links: [Link]
+    public var eventLinks: [EventLink]
+    public var dismissed: [String]
     public var lastSync: Date?
 
-    public init(listId: String? = nil, links: [Link] = [], lastSync: Date? = nil) {
+    public init(listId: String? = nil, links: [Link] = [], eventLinks: [EventLink] = [], dismissed: [String] = [],
+                lastSync: Date? = nil) {
         self.listId = listId
         self.links = links
+        self.eventLinks = eventLinks
+        self.dismissed = dismissed
         self.lastSync = lastSync
+    }
+
+    // A file from before events were synced has no eventLinks or dismissed: still read it (its task links matter).
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        listId = try values.decodeIfPresent(String.self, forKey: .listId)
+        links = try values.decodeIfPresent([Link].self, forKey: .links) ?? []
+        eventLinks = try values.decodeIfPresent([EventLink].self, forKey: .eventLinks) ?? []
+        dismissed = try values.decodeIfPresent([String].self, forKey: .dismissed) ?? []
+        lastSync = try values.decodeIfPresent(Date.self, forKey: .lastSync)
     }
 }
 
@@ -98,13 +115,15 @@ public struct ReminderChange: Equatable, Sendable {
     public var title: String?
     public var date: String?
     public var done: Bool?
-    public var isEmpty: Bool { title == nil && date == nil && done == nil }
+    public var time: String?  // "HH:mm" (an event's start time)
+    public var isEmpty: Bool { title == nil && date == nil && done == nil && time == nil }
 
-    public init(reminderId: String, title: String? = nil, date: String? = nil, done: Bool? = nil) {
+    public init(reminderId: String, title: String? = nil, date: String? = nil, done: Bool? = nil, time: String? = nil) {
         self.reminderId = reminderId
         self.title = title
         self.date = date
         self.done = done
+        self.time = time
     }
 }
 
@@ -136,7 +155,8 @@ public struct Plan: Equatable, Sendable {
 }
 
 public enum Planner {
-    /// Tasks from this many days back get a reminder; older ones stay in Steady only.
+    /// Done tasks from this many days back get a reminder (older done ones stay in Steady only); tasks that aren't
+    /// done get one however old they are.
     public static let pastDays = 7
 
     /// - listIsNew: the Reminders list isn't the one the links were made in (it was deleted, or replaced): its old
@@ -187,7 +207,7 @@ public enum Planner {
         }
 
         // Items on one side only: pair them with the same name and day on the other side, or add them there.
-        needReminder += tasks.filter { !usedTasks.contains($0.id) && $0.date >= windowStart }
+        needReminder += tasks.filter { !usedTasks.contains($0.id) && (!$0.done || $0.date >= windowStart) }
         var byKey: [String: [SteadyTask]] = [:]
         for task in needReminder { byKey[key(task.name, task.date), default: []].append(task) }
         var paired = Set<Int64>()
