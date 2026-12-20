@@ -46,7 +46,7 @@ check("moved to tomorrow, overnight: ends the day after", e1.start_date === tomo
 await ev("CSE 232 lecture").click();
 check("a repeating class offers 'Edit every week'", await page.getByText("Edit every week").isVisible());
 await page.click("text=Edit every week");
-check("its form has no day field (it's a series)", (await page.locator("input[type=date]").count()) === 0);
+check("its form has no day field (it's a series)", (await page.getByLabel("Day", { exact: true }).count()) === 0);
 await page.fill("input[type=time] >> nth=0", "10:20"); await page.fill("input[type=time] >> nth=1", "11:40");
 await page.fill(".modal input:not([type])", "CSE 232 lecture (Wells Hall)");
 await page.click("button:has-text('Save')"); await page.waitForTimeout(800);

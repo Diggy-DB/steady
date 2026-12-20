@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Field, ProgressBar } from "../ui";
 import Modal from "../ui/Modal";
 import { Check, Lock, Pencil, Play, Plus, Repeat, Trash, Users } from "../ui/icons";
 import { startFocus } from "../FocusTimer";
-import { describeRule } from "../../lib/recurrence";
+import { changeRule, describeRule, firstOn, parseRule, ruleUntil, ruleWeekdays, weeklyRule } from "../../lib/recurrence";
 import { describeSuggestion, suggestionDay } from "../../lib/suggestions";
 
 // The selected day's calendar, tasks and journal. Desktop shows them as cards side by side; the phone shows
@@ -189,21 +189,73 @@ export function Agenda({ date, events, onOpenEvent }) {
   return <ul className="agenda">{rows}</ul>;
 }
 
+const WEEK = [[1, "Mon"], [2, "Tue"], [3, "Wed"], [4, "Thu"], [5, "Fri"], [6, "Sat"], [0, "Sun"]];
+const weekdayOf = (iso) => new Date(`${iso}T12:00:00`).getDay();
+
+// "Repeat every week": on which days, and until when (optional). `value`: { repeats, days (getDay numbers, or null
+// for a daily series, which has no days to pick), until ("YYYY-MM-DD"; "" = no end) }. `toggle`: show the checkbox
+// (a series being edited stays a series).
+function RepeatFields({ value, onChange, toggle = true }) {
+  const daysLabel = useId();
+  const set = (changes) => onChange({ ...value, ...changes });
+  const flip = (d) => set({ days: value.days.includes(d) ? value.days.filter((x) => x !== d) : [...value.days, d] });
+  return (
+    <>
+      {toggle && (
+        <label className="check-label">
+          <input type="checkbox" checked={value.repeats} onChange={(e) => set({ repeats: e.target.checked })} />
+          <span>Repeat every week</span>
+        </label>
+      )}
+      {value.repeats && (
+        <>
+          {value.days && (
+            <div className="field">
+              <span className="field-label" id={daysLabel}>On</span>
+              <div className="day-toggles" role="group" aria-labelledby={daysLabel}>
+                {WEEK.map(([d, label]) => (
+                  <button key={d} type="button" aria-pressed={value.days.includes(d)} onClick={() => flip(d)} aria-label={label}>
+                    {label.slice(0, 2)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <Field label="Until (optional)" type="date" value={value.until} onChange={(e) => set({ until: e.target.value })}
+            hint="The last day it happens. Leave it empty to keep repeating." />
+        </>
+      )}
+    </>
+  );
+}
+
+// What's wrong with a repeat, if anything, for a series that would start on `first`.
+function repeatProblem(repeat, first) {
+  if (!repeat.repeats) return "";
+  if (repeat.days && repeat.days.length === 0) return "Pick at least one day it repeats on.";
+  if (repeat.until && repeat.until < first) return "It can't end before the first day it happens.";
+  return "";
+}
+
 export function AddEventDialog({ date, onAdd, onClose }) {
   const [name, setName] = useState("");
   const [startTime, setStartTime] = useState("09:00");
   const [endTime, setEndTime] = useState("10:00");
   const [isFixed, setIsFixed] = useState(false);
+  const [repeat, setRepeat] = useState({ repeats: false, days: [weekdayOf(date)], until: "" });
   const [problem, setProblem] = useState("");
 
   function handleAdd(e) {
     e.preventDefault();
     if (name.trim() === "") return setProblem("Give the event a name.");
     if (endTime <= startTime) return setProblem("It has to end after it starts.");
-    // The same new event as the old day pop-up.
+    // A weekly series starts on the first of its days from this day on.
+    const first = repeat.repeats && repeat.days.length ? firstOn(date, repeat.days) : date;
+    const issue = repeatProblem(repeat, first);
+    if (issue) return setProblem(issue);
     onAdd({
-      name, start_time: startTime, end_time: endTime, start_date: date, end_date: date,
-      recurrence_rule: null, changeable: !isFixed, created_by: "USER",
+      name, start_time: startTime, end_time: endTime, start_date: first, end_date: first,
+      recurrence_rule: repeat.repeats ? weeklyRule(repeat.days, repeat.until) : null, changeable: !isFixed, created_by: "USER",
     });
     onClose();
   }
@@ -220,6 +272,7 @@ export function AddEventDialog({ date, onAdd, onClose }) {
           <input type="checkbox" checked={isFixed} onChange={(e) => setIsFixed(e.target.checked)} />
           <span>Fixed (the AI can't move it)</span>
         </label>
+        <RepeatFields value={repeat} onChange={setRepeat} />
         {problem && <p className="alert" role="alert">{problem}</p>}
         <button type="submit" className="btn"><Plus width={18} height={18} /> Add event</button>
       </form>
@@ -245,6 +298,16 @@ export function EventDialog({ event, original = event, onDelete, onUpdate, onClo
   const [startTime, setStartTime] = useState(original.start_time.slice(0, 5));
   const [endTime, setEndTime] = useState(original.end_time.slice(0, 5));
   const [isFixed, setIsFixed] = useState(!original.changeable);
+  // A series' days (none to pick for a daily one) and last day; a one-off event starts as "doesn't repeat".
+  const daily = original.repeats && parseRule(original.recurrence_rule)?.freq === "DAILY";
+  const [repeat, setRepeat] = useState(() => {
+    const days = original.repeats ? ruleWeekdays(original.recurrence_rule) : [];
+    return {
+      repeats: Boolean(original.repeats),
+      days: daily ? null : days.length ? days : [weekdayOf(original.start_date)],
+      until: original.repeats ? ruleUntil(original.recurrence_rule) : "",
+    };
+  });
   const [problem, setProblem] = useState("");
   const [saving, setSaving] = useState(false);
   const overnight = endTime <= startTime;
@@ -253,15 +316,20 @@ export function EventDialog({ event, original = event, onDelete, onUpdate, onClo
     e.preventDefault();
     if (name.trim() === "") return setProblem("Give the event a name.");
     if (endTime === startTime) return setProblem("It has to end at a different time than it starts.");
-    // A one-off event moves to the chosen day. A repeating class keeps its first day: what's on screen is one week's
-    // copy (with that week's date), so the stored first day is left alone and only the end day follows `overnight`.
+    // A one-off event moves to the chosen day (or, now repeating, to the first of its days from then on). A series keeps
+    // its first day: what's on screen is one week's copy (with that week's date), so the stored first day is left alone
+    // and only the end day follows `overnight`; its rule gets the new days and last day, and keeps its skipped days.
     const fields = { name: name.trim(), start_time: startTime, end_time: endTime, changeable: !isFixed };
+    const first = !original.repeats && repeat.repeats && repeat.days.length ? firstOn(day, repeat.days) : day;
+    const issue = repeatProblem(repeat, original.repeats ? "" : first);
+    if (issue) return setProblem(issue);
     setSaving(true);
     setProblem("");
     try {
       await onUpdate(event.event_id, original.repeats
-        ? { ...fields, overnight }
-        : { ...fields, start_date: day, end_date: overnight ? addDays(day, 1) : day });
+        ? { ...fields, overnight, recurrence_rule: changeRule(original.recurrence_rule, repeat) }
+        : { ...fields, start_date: first, end_date: overnight ? addDays(first, 1) : first,
+          ...(repeat.repeats ? { recurrence_rule: weeklyRule(repeat.days, repeat.until) } : {}) });
       onClose();
     } catch (err) {
       setProblem(err.message);
@@ -275,9 +343,9 @@ export function EventDialog({ event, original = event, onDelete, onUpdate, onClo
         <form className="add-form" style={{ border: "none", padding: 0 }} onSubmit={save} noValidate>
           <Field label="Event name" value={name} onChange={(e) => setName(e.target.value)} />
           {original.repeats ? (
-            <p className="note"><Repeat /> {describeRule(original.recurrence_rule)}: the new name and times apply to every week.</p>
+            <p className="note"><Repeat /> {describeRule(original.recurrence_rule)}: the changes apply to every week.</p>
           ) : (
-            <Field label="Day" type="date" value={day} onChange={(e) => setDay(e.target.value)} />
+            <Field label={repeat.repeats ? "Starting" : "Day"} type="date" value={day} onChange={(e) => setDay(e.target.value)} />
           )}
           <div className="row2">
             <Field label="Starts" type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} />
@@ -288,6 +356,7 @@ export function EventDialog({ event, original = event, onDelete, onUpdate, onClo
             <input type="checkbox" checked={isFixed} onChange={(e) => setIsFixed(e.target.checked)} />
             <span>Fixed (the AI can't move it)</span>
           </label>
+          <RepeatFields value={repeat} onChange={setRepeat} toggle={!original.repeats} />
           {problem && <p className="alert" role="alert">{problem}</p>}
           <div className="btn-row">
             <button type="submit" className="btn" disabled={saving}><Check width={18} height={18} /> {saving ? "Saving…" : "Save"}</button>

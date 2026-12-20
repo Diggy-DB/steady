@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { expandEvent } from "./recurrence";
+import { expandEvent, ruleUntil } from "./recurrence";
 
 // Everyday reads and writes go straight to Supabase. Row Level Security makes sure
 // each user only ever gets their own rows, so no user id is needed in these queries.
@@ -56,12 +56,17 @@ export async function addEvent(event) {
 }
 
 // `overnight` (for a repeating series, whose first day isn't known on screen): the end day is the stored first day,
-// or the day after it.
+// or the day after it. A series' new last day can't be before its first day (it would never happen: delete it instead).
 export async function updateEvent(eventId, changes) {
   let update = changes;
   if ("overnight" in changes) {
     const { overnight, ...rest } = changes;
     const row = check(await supabase.from("calendar_events").select("start_date").eq("event_id", eventId).single());
+    const until = rest.recurrence_rule ? ruleUntil(rest.recurrence_rule) : "";
+    if (until && until < row.start_date) {
+      const first = new Date(`${row.start_date}T12:00:00`).toLocaleDateString([], { month: "short", day: "numeric" });
+      throw new Error(`It first happens on ${first}, so it can't end before that. To remove it, delete it instead.`);
+    }
     const end = new Date(`${row.start_date}T12:00:00`);
     if (overnight) end.setDate(end.getDate() + 1);
     update = { ...rest, end_date: dateString(end.getFullYear(), end.getMonth(), end.getDate()) };

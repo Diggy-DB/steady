@@ -20,22 +20,32 @@ export function clockText(hhmm) {
   return `${h % 12 || 12}:${pad(m)} ${h < 12 ? "AM" : "PM"}`;
 }
 
+// "Apr 30" for "2027-04-30".
+const shortDay = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString([], { month: "short", day: "numeric" });
+
 export function describeCommitment(c) {
-  return `${c.days.map((d) => WEEKDAYS[d]).join(", ")} · ${clockText(c.start)} – ${clockText(c.end)}`;
+  return `${c.days.map((d) => WEEKDAYS[d]).join(", ")} · ${clockText(c.start)} – ${clockText(c.end)}`
+    + (c.until ? ` · until ${shortDay(c.until)}` : "");
+}
+
+// The next day (today included) that falls on one of `days` (0 = Monday): where a commitment starts.
+export function firstCommitmentDay(days) {
+  const first = new Date();
+  while (!days.includes((first.getDay() + 6) % 7)) first.setDate(first.getDate() + 1);
+  return isoDay(first);
 }
 
 // A fixed commitment as a calendar row: a weekly repeating event the AI may never move (changeable: false),
-// starting on the next day it happens (today included).
-export function commitmentToEvent({ name, days, start, end }) {
-  const first = new Date();
-  while (!days.includes((first.getDay() + 6) % 7)) first.setDate(first.getDate() + 1);
+// starting on the next day it happens (today included), through `until` ("YYYY-MM-DD") if it has one.
+export function commitmentToEvent({ name, days, start, end, until = "" }) {
+  const first = firstCommitmentDay(days);
   return {
     name: name.trim(),
-    start_date: isoDay(first),
+    start_date: first,
     start_time: start,
-    end_date: isoDay(first),
+    end_date: first,
     end_time: end,
-    recurrence_rule: `FREQ=WEEKLY;BYDAY=${[...days].sort().map((d) => CODES[d]).join(",")}`,
+    recurrence_rule: `FREQ=WEEKLY;BYDAY=${[...days].sort().map((d) => CODES[d]).join(",")}${until ? `;UNTIL=${until.replaceAll("-", "")}` : ""}`,
     changeable: false,
     created_by: "USER",
   };
@@ -50,6 +60,7 @@ export function eventToCommitment(row) {
     days: byday.split(",").map((c) => CODES.indexOf(c)).filter((d) => d >= 0),
     start: row.start_time.slice(0, 5),
     end: row.end_time.slice(0, 5),
+    until: /UNTIL=(\d{4})(\d{2})(\d{2})/.exec(row.recurrence_rule ?? "")?.slice(1).join("-") ?? "",
   };
 }
 

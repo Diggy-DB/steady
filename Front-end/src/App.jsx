@@ -189,7 +189,8 @@ function App() {
   async function handleAddEvent(newEvent) {
     try {
       const saved = await addEvent(newEvent);
-      setData((d) => ({ ...d, events: [...d.events, saved] }));
+      if (saved.recurrence_rule) await reload(); // a repeating event: shown on every day it happens
+      else setData((d) => ({ ...d, events: [...d.events, saved] }));
     } catch (err) {
       setError(err.message);
     }

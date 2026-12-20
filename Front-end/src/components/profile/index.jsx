@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Field } from "../ui";
 import { ArrowUp, Check, Lock, Moon, Plus, Sun, X } from "../ui/icons";
-import { WEEKDAYS, describeCommitment } from "../../lib/onboarding";
+import { WEEKDAYS, describeCommitment, firstCommitmentDay } from "../../lib/onboarding";
 
 // Profile pieces shared by Sign-up and Settings.
 
@@ -131,12 +131,13 @@ export function CommitmentRow({ commitment, onRemove }) {
   );
 }
 
-// "Add a commitment": name, the days it repeats on, and its times.
+// "Add a commitment": name, the days it repeats on, its times, and (optional) its last day.
 export function CommitmentForm({ onAdd, busy }) {
   const [name, setName] = useState("");
   const [days, setDays] = useState([]);
   const [start, setStart] = useState("10:00");
   const [end, setEnd] = useState("11:00");
+  const [until, setUntil] = useState("");
   const [problem, setProblem] = useState("");
 
   function toggleDay(d) {
@@ -147,11 +148,13 @@ export function CommitmentForm({ onAdd, busy }) {
     if (!name.trim()) return setProblem("Give it a name, like \"CSE 232 lecture\".");
     if (days.length === 0) return setProblem("Pick at least one day it repeats on.");
     if (end <= start) return setProblem("It has to end after it starts.");
+    if (until && until < firstCommitmentDay(days)) return setProblem("It can't end before the first day it happens.");
     setProblem("");
-    const ok = await onAdd({ name: name.trim(), days, start, end });
+    const ok = await onAdd({ name: name.trim(), days, start, end, until });
     if (ok !== false) {
       setName("");
       setDays([]);
+      setUntil("");
     }
   }
 
@@ -173,6 +176,8 @@ export function CommitmentForm({ onAdd, busy }) {
         <Field label="Starts" type="time" value={start} onChange={(e) => setStart(e.target.value)} />
         <Field label="Ends" type="time" value={end} onChange={(e) => setEnd(e.target.value)} />
       </div>
+      <Field label="Until (optional)" type="date" value={until} onChange={(e) => setUntil(e.target.value)}
+        hint="The last day, like the end of the semester. Leave it empty to keep repeating." />
       {problem && <p className="hint" role="alert" style={{ color: "var(--ink)" }}>{problem}</p>}
       <button type="button" className="btn" onClick={handleAdd} disabled={busy}>
         <Plus width={18} height={18} /> Add commitment
