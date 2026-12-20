@@ -311,3 +311,166 @@ def test_every_text_syllabus_gives_the_right_days():
             text = "\n\n".join(p.text for p in pages)
             for m in truth["meetings"]:
                 assert syllabus.days_from_text(text, m["kind"], m["start"]) == m["days"], (name, m)
+
+
+# --- A personal schedule: repeating rows, each with its own days, first date and last date (Dec 20) ---------------
+# Shaped like a real upload's text layer: a long name wraps onto the next line, "(next day)" and "Every day" sit on
+# their own lines, and each row ends with its first and last date. The rows are made up.
+SCHEDULE_TEXT = """Study Plan: 2027-01-04 to 2027-01-31
+Every day
+Event Time Repeats on First date Repeat until
+Morning run: easy pace, then stretch 6:30 AM – 7:00 AM Every day 2027-01-04 2027-01-31
+Sleep (8 hours) 11:00 PM – 7:00 AM
+(next day)
+Every day 2027-01-04 2027-01-31
+Weekdays
+Event Time Repeats on First date Repeat until
+Piano: scales 8:00 AM – 9:00 AM Mon, Tue, Wed, Thu,
+Fri 2027-01-04 2027-01-29
+Piano: recital pieces 8:00 AM – 9:00 AM Saturday 2027-01-09 2027-01-30
+Job applications (block 1): research companies, write cover
+letters
+9:00 AM – 10:00 AM Mon–Sat 2027-01-04 2027-01-30
+"""
+EVERY_DAY = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def schedule(**overrides) -> dict:
+    row = lambda title, days, start, end, first, until: {"kind": "other", "title": title, "days": days, "start": start,  # noqa: E731
+                                                         "end": end, "first_date": first, "until": until}
+    data = {"course": "Study Plan", "term": "Winter Break 2027", "term_start": "2027-01-04", "term_end": "2027-01-31",
+            "meetings": [row("Morning run", EVERY_DAY, "6:30 AM", "7:00 AM", "2027-01-04", "2027-01-31"),
+                         row("Sleep", EVERY_DAY, "11:00 PM", "7:00 AM", "2027-01-04", "2027-01-31"),
+                         row("Piano scales", ["Mon", "Tue", "Wed", "Thu"], "8:00 AM", "9:00 AM", "2027-01-04", "2027-01-29"),
+                         row("Piano recital pieces", ["Sat"], "8:00 AM", "9:00 AM", "2027-01-09", "2027-01-30"),
+                         row("Job applications (block 1)", EVERY_DAY, "9:00 AM", "10:00 AM", "2027-01-04", "2027-01-30")],
+            "no_class": [], "items": []}
+    return {**data, **overrides}
+
+
+def meetings_by_name(checked) -> dict:
+    return {m["name"]: m for m in checked.meetings}
+
+
+def test_a_schedules_rows_repeat_from_their_own_first_day_to_their_own_last():
+    rows = meetings_by_name(syllabus.check(schedule(), NOW, SCHEDULE_TEXT))
+    assert set(rows) == {"Morning run", "Sleep", "Piano scales", "Piano recital pieces", "Job applications (block 1)"}
+    assert rows["Morning run"]["days"] == EVERY_DAY and rows["Morning run"]["routine"]
+    recital = rows["Piano recital pieces"]
+    assert (recital["days"], recital["first_day"], recital["last_day"]) == (["Sat"], date(2027, 1, 9), date(2027, 1, 30))
+
+
+def test_a_rows_days_are_checked_against_its_own_line_in_the_text():
+    checked = syllabus.check(schedule(), NOW, SCHEDULE_TEXT)
+    rows = meetings_by_name(checked)
+    assert rows["Job applications (block 1)"]["days"] == EVERY_DAY[:6]  # read as every day; the row says Mon–Sat
+    assert rows["Piano scales"]["days"] == EVERY_DAY[:5]  # "Fri" wrapped onto the next line, and the model missed it
+    assert rows["Piano recital pieces"]["days"] == ["Sat"]  # same times, but its own row
+    assert rows["Sleep"]["days"] == EVERY_DAY  # "Every day" two lines below the times
+    assert any("Job applications (block 1): days corrected to Mon/Tue/Wed/Thu/Fri/Sat" in n for n in checked.notes)
+
+
+def test_row_days_needs_the_rows_title_and_times():
+    assert syllabus.row_days(SCHEDULE_TEXT, "Morning run", "06:30", "07:00") == EVERY_DAY
+    assert syllabus.row_days(SCHEDULE_TEXT, "Cooking", "06:30", "07:00") is None  # no word of the title in that row
+    assert syllabus.row_days(SCHEDULE_TEXT, "Morning run", "06:30", "08:00") is None  # not these times
+
+
+def test_sleep_runs_overnight_on_every_day_it_repeats():
+    ctx = ToolContext(store=FixtureStore(), user_id="user-1", now=NOW)
+    checked = syllabus.check(schedule(), NOW, SCHEDULE_TEXT)
+    assert meetings_by_name(checked)["Sleep"]["overnight"]
+    syllabus.suggest(ctx, checked)
+    sleep = next(s for s in ctx.store.suggestions("user-1") if s["proposed_change"]["name"] == "Sleep")
+    change = sleep["proposed_change"]
+    assert (change["start"][:16], change["end"][:16]) == ("2027-01-04T23:00", "2027-01-05T07:00")
+    assert change["recurrence_rule"] == "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;UNTIL=20270131" and change["routine"]
+    ctx.store.apply(sleep)
+    nights = ctx.store.events("user-1", datetime(2027, 1, 10, 12, tzinfo=NOW.tzinfo), datetime(2027, 1, 11, 12, tzinfo=NOW.tzinfo))
+    assert [(e["start"][:16], e["end"][:16]) for e in nights] == [("2027-01-10T23:00", "2027-01-11T07:00")]
+
+
+def test_a_schedules_names_and_items_get_no_name_in_front():
+    data = schedule(items=[{"title": "Mock interview", "kind": "other", "date": "2027-01-20", "time": "3:00 PM", "end_time": "4:00 PM"}])
+    checked = syllabus.check(data, NOW, SCHEDULE_TEXT)
+    assert "Morning run" in meetings_by_name(checked) and checked.items[0]["title"] == "Mock interview"
+    coded = syllabus.check(answer(meetings=[{"kind": "other", "title": "Study group", "days": ["Fri"], "start": "3:00 PM",
+                                             "end": "4:00 PM"}]), NOW, TEXT)
+    assert [m["name"] for m in coded.meetings] == ["CSE 260 Study group"]  # a course code is still added
+    assert item(coded, "Homework 1")["title"] == "CSE 260 Homework 1"
+
+
+def test_a_row_none_of_whose_days_fall_in_its_dates_is_left_out():
+    data = schedule(meetings=[{"kind": "other", "title": "Swim", "days": ["Tue"], "start": "6:00 PM", "end": "7:00 PM",
+                               "first_date": "2027-01-04", "until": "2027-01-04"}])  # a Monday
+    checked = syllabus.check(data, NOW, SCHEDULE_TEXT)
+    assert checked.meetings == [] and any(d.startswith("Swim: none of its days") for d in checked.dropped)
+
+
+def test_a_winter_break_isnt_a_semester_and_dates_written_with_a_year_keep_it():
+    # The upload titled "Winter Break Schedule: 2026-12-21 ..." was read as the semester "Winter 2026" (Jan-Feb 2026),
+    # so every 2026-12-.. date was moved to 2025 and left out as already over.
+    text = "Winter Break Schedule: 2026-12-21 to 2027-01-18\nGym 6:00 PM – 7:00 PM Monday 2026-12-21 2027-01-18"
+    assert syllabus.semester_window({}, text) is None
+    assert syllabus.semester_window({}, "CSE 101, Winter 2027 (January 11 - March 19)")[0] == date(2026, 12, 1)
+    data = {"course": "Winter Break Schedule", "term": "Winter Break 2026", "term_start": "2026-12-21", "term_end": "2027-01-18",
+            "meetings": [{"kind": "other", "title": "Gym", "days": ["Mon"], "start": "6:00 PM", "end": "7:00 PM",
+                          "first_date": "2026-12-21", "until": "2027-01-18"}], "items": []}
+    checked = syllabus.check(data, NOW, text)
+    gym = checked.meetings[0]
+    assert (gym["first_day"], gym["last_day"]) == (date(2026, 12, 21), date(2027, 1, 18)) and not checked.notes
+
+
+@pytest.mark.parametrize("written", ["2026-12-21", "12/21/2026", "12/21/26", "December 21, 2026", "Dec. 21 2026", "21 December 2026"])
+def test_dates_written_with_their_year_are_recognized(written):
+    assert syllabus.written_with_year(f"Starts {written}.", date(2026, 12, 21))
+
+
+def test_a_date_without_its_year_isnt_written_with_one():
+    assert not syllabus.written_with_year("Starts December 21.", date(2026, 12, 21))
+    assert not syllabus.written_with_year("Starts 2025-12-21.", date(2026, 12, 21))
+
+
+def test_the_chat_counts_a_schedules_repeating_events():
+    from ai.server import import_reply
+
+    ctx = ToolContext(store=FixtureStore(), user_id="user-1", now=NOW)
+    ids = syllabus.suggest(ctx, syllabus.check(schedule(), NOW, SCHEDULE_TEXT))
+    summary = {"course": "Study Plan", "read_as": "text", "suggestion_ids": ids, "needs_check": [], "dates_not_imported": [],
+               "left_out": []}
+    reply = import_reply(summary, ctx.store.suggestions("user-1"))
+    assert reply.startswith("I read Study Plan (from the PDF's text) and made 5 suggestions: 5 repeating events.")
+
+
+# A schedule's notes tables say they aren't events; the model still read them as items and days off (Dec 20).
+NOTES_TEXT = SCHEDULE_TEXT + """Piano piece for each week (not separate events)
+From To Piece
+2027-01-04 2027-01-10 Minuet in G
+2027-01-25 2027-01-31 Play the whole recital program
+Special days (notes, not separate events)
+Date Note
+2027-01-15 (Friday) Studio closed: practice at home. Keep sleep; everything else optional.
+2027-02-01 (Monday) Classes start.
+"""
+
+
+def test_a_schedules_notes_tables_become_no_items_and_no_days_off():
+    data = schedule(items=[{"title": "Piano piece for each week (not separate events)", "kind": "other",
+                            "dates": ["2027-01-04", "2027-01-25"], "time": None, "end_time": None},
+                           {"title": "Play the whole recital program", "kind": "other", "date": "2027-01-25", "time": None},
+                           {"title": "Mock interview", "kind": "other", "date": "2027-01-20", "time": "3:00 PM", "end_time": "4:00 PM"}],
+                    no_class=[{"start": "2027-01-15", "end": "2027-01-15", "reason": "studio closed"}])
+    checked = syllabus.check(data, NOW, NOTES_TEXT)
+    assert [i["title"] for i in checked.items] == ["Mock interview"]  # not in the notes: kept
+    assert all(m["skip_dates"] == [] for m in checked.meetings)  # Sleep and the rest still happen on Jan 15
+    assert "left out 3 entries from the schedule's notes, which aren't events" in checked.notes
+    assert any(n.startswith("not a day off: studio closed") for n in checked.notes)
+    missing = syllabus.not_imported(NOTES_TEXT, data, checked, NOW)
+    assert not {"Mon Jan 25", "Mon Feb 1"} & set(missing)  # the notes' dates aren't offered as missed deadlines
+
+
+def test_split_notes_runs_from_the_heading_to_the_next_row_with_times():
+    rest, notes = syllabus.split_notes("Topics (not separate events)\nWeek 1 Arrays\nGym 6:00 PM - 7:00 PM Mon\nWeek 2")
+    assert notes.splitlines() == ["Topics (not separate events)", "Week 1 Arrays"]
+    assert rest.splitlines() == ["Gym 6:00 PM - 7:00 PM Mon", "Week 2"]
+    assert syllabus.split_notes(TEXT)[1] == ""  # a syllabus without notes tables is untouched

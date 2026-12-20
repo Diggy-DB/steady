@@ -88,12 +88,18 @@ export function firstOn(day, days) {
 }
 
 // A repeating event's copies for each day it happens between two days (inclusive), as rows like the
-// database's. Each copy keeps the series' event_id, so deleting one deletes the series.
+// database's. Each copy keeps the series' event_id, so deleting one deletes the series, and its length: one that
+// runs past midnight (sleep, 11:30 PM to 7:30 AM) ends the next day in every copy.
 export function expandEvent(row, firstDay, lastDay) {
   if (!row.recurrence_rule) return [row];
+  const nights = Math.round((fromIso(row.end_date || row.start_date) - fromIso(row.start_date)) / 86400000);
   return repeatDays(row.start_date, row.recurrence_rule, lastDay)
     .filter((day) => day >= firstDay)
-    .map((day) => ({ ...row, start_date: day, end_date: day, repeats: true }));
+    .map((day) => {
+      const end = fromIso(day);
+      end.setDate(end.getDate() + nights);
+      return { ...row, start_date: day, end_date: isoDay(end), repeats: true };
+    });
 }
 
 // "Tue/Thu until Apr 30" for a rule, for cards and the day view.

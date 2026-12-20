@@ -36,14 +36,20 @@ RRULE_DAYS = {"Mon": "MO", "Tue": "TU", "Wed": "WE", "Thu": "TH", "Fri": "FR", "
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December"]
 
-PROMPT = """Read this course syllabus and extract the schedule as JSON.
+PROMPT = """Read this course syllabus (or schedule) and extract the schedule as JSON.
 
-- meetings: the class's weekly meetings (lectures, recitations, labs), with days and times. Not office hours.
+- meetings: everything that repeats on set weekdays, with days and times: the class's weekly meetings (lectures,
+  recitations, labs; not office hours) and, in a personal schedule, every repeating row (sleep, meals, workouts,
+  study blocks), each with its "title". "Every day" is all seven days. If a row has its own first date and last date,
+  add them as "first_date" and "until"; otherwise leave them out (the semester's first and last day apply).
+  An end before the start (like 11:30 PM - 7:30 AM) means it ends the next day: write the times as given.
 - no_class: breaks and days without class.
 - items: EVERY dated assignment, homework, quiz, exam, paper, project and presentation, one entry per
   date (for example 10 homeworks are 10 items). Not university deadlines like drop dates.
   A series that repeats (like weekly quizzes listed as "due January 17, January 24, ...") can be ONE item
   with "dates": [every date, in order] instead of "date"; they are numbered automatically.
+- Leave out anything the document calls notes or "not separate events" (like a list of topics per week): those
+  are not items or meetings.
 - Dates as YYYY-MM-DD. If a date has no year, use the year of the semester (e.g. "Spring 2027" -> 2027).
 - Times exactly as the syllabus writes them, with AM/PM if it has them (e.g. "11:59 PM", "7:00 PM", "14:00").
   For something due or held "in class" or "in lecture", use that class meeting's start and end time.
@@ -51,7 +57,9 @@ PROMPT = """Read this course syllabus and extract the schedule as JSON.
 
 Reply with only the JSON object, shaped like this example:
 {"course": "ABC 101", "term": "Spring 2027", "term_start": "2027-01-11", "term_end": "2027-04-30",
- "meetings": [{"kind": "lecture", "days": ["Mon", "Wed"], "start": "1:00 PM", "end": "2:20 PM", "location": "Room 1"}],
+ "meetings": [{"kind": "lecture", "days": ["Mon", "Wed"], "start": "1:00 PM", "end": "2:20 PM", "location": "Room 1"},
+              {"kind": "other", "title": "Gym", "days": ["Mon", "Wed", "Fri"], "start": "6:00 PM", "end": "7:00 PM",
+               "first_date": "2027-01-13", "until": "2027-04-30"}],
  "no_class": [{"start": "2027-03-08", "end": "2027-03-12", "reason": "spring break"}],
  "items": [{"title": "Homework 1", "kind": "assignment", "date": "2027-01-15", "time": "11:59 PM", "end_time": null},
            {"title": "Online quiz", "kind": "quiz", "dates": ["2027-01-17", "2027-01-24"], "time": "11:59 PM"},
@@ -216,7 +224,8 @@ def semester_window(data: dict, text: str | None) -> tuple[date, date] | None:
     """The months the semester can have dates in: from "Spring 2027" in the syllabus text, or from what
     the model read. Dates outside it aren't moved into it (a stray "December 1" stays December 1)."""
     for source in (text or "", str(data.get("term") or ""), str(data.get("course") or "")):
-        match = re.search(r"\b(Spring|Summer|Fall|Autumn|Winter)\b[^0-9\n]{0,20}(20\d\d)", source, re.IGNORECASE)
+        # (not "Winter Break Schedule: 2026-12-21 ...": a break isn't a semester)
+        match = re.search(r"\b(Spring|Summer|Fall|Autumn|Winter)\b(?!\s+break)[^0-9\n]{0,20}(20\d\d)", source, re.IGNORECASE)
         if match:
             season, year = match.group(1).lower(), int(match.group(2))
             return {"spring": (date(year, 1, 1), date(year, 6, 30)), "summer": (date(year, 5, 1), date(year, 8, 31)),
@@ -237,6 +246,17 @@ def date_patterns(day: date) -> list[str]:
     th = r"(?:st|nd|rd|th)?"
     return [rf"\b0?{day.month}/0?{day.day}\b", rf"\b{day.year}-{day.month:02d}-{day.day:02d}\b",
             rf"\b{names}\s+0?{day.day}{th}\b", rf"\b0?{day.day}{th}\s+(?:of\s+)?{names}"]
+
+
+def written_with_year(text: str, day: date) -> bool:
+    """Does the text write this date with its year (2026-12-21, 12/21/2026, December 21, 2026)? Then the year is
+    right as it is, even outside the semester the code worked out."""
+    month = MONTHS[day.month - 1]
+    names = rf"(?:{month}|{month[:3]}|{month[:4]})\.?"
+    th = r"(?:st|nd|rd|th)?"
+    return any(re.search(p, text, re.IGNORECASE) for p in (
+        rf"\b{day.year}-{day.month:02d}-{day.day:02d}\b", rf"\b0?{day.month}/0?{day.day}/(?:{day.year}|{day.year % 100:02d})\b",
+        rf"\b{names}\s+0?{day.day}{th},?\s+{day.year}\b", rf"\b0?{day.day}{th}\s+(?:of\s+)?{names},?\s+{day.year}\b"))
 
 
 def mentions_date(text: str, day: date) -> bool:
@@ -310,13 +330,16 @@ def not_imported(text: str | None, data: dict, checked: "Checked", now: datetime
         used |= {first.replace(year=d.year) + timedelta(days=k) for d in (first,) for k in range(max(0, (last - first).days) + 1)}
     used |= {d.replace(year=y) for d in list(used) for y in (window[0].year, window[1].year)
              if not (d.month == 2 and d.day == 29)}
-    return [f"{d:%a %b} {d.day}" for d in sorted(dates_in_text(text, window) - used) if d > now.date()]
+    mentioned = dates_in_text(split_notes(text)[0], window)  # not the dates in a schedule's notes
+    return [f"{d:%a %b} {d.day}" for d in sorted(mentioned - used) if d > now.date()]
 
 
 @dataclass
 class Checked:
     items: list[dict]  # {title, kind: deadline|event, start, end (datetimes), notes: [...]}
-    meetings: list[dict]  # {name, days, start, end, first_day, last_day, skip_dates}
+    # {name, days, start, end, first_day, last_day, skip_dates, overnight (ends the next day), routine (a titled row of
+    # a personal schedule, not a class meeting)}
+    meetings: list[dict]
     dropped: list[str]  # what was left out, and why
     notes: list[str]  # what code changed
 
@@ -369,17 +392,66 @@ def days_from_text(text: str, kind: str, start: str) -> list[str] | None:
     return [d for d in DAYS if d in next(iter(choices))] if len(choices) == 1 else None
 
 
+STOP_WORDS = {"and", "the", "for", "with", "block", "time", "from", "your"}
+
+
+def row_days(text: str, title: str, start: str, end: str) -> list[str] | None:
+    """The days a schedule's row gives, found by its times and title: "Cook lunch  10:30 AM – 11:30 AM  Mon–Sat".
+    The days are the words right after the times (up to the next number, like the row's dates). Of the rows with these
+    times, the ones sharing the most words with the title decide; None if they disagree or there are none."""
+    def at(hhmm: str) -> str:
+        hour, minute = int(hhmm[:2]), hhmm[3:]
+        return rf"(?<![\d:])(?:{hour}|{hour % 12 or 12}|{hour:02d}):{minute}\s*(?:[ap]\.?m\.?)?"
+    words = {w for w in re.findall(r"[a-z]{3,}", title.lower()) if w not in STOP_WORDS}
+    boundary = re.compile(r"20\d\d-\d\d-\d\d|\d{1,2}:\d{2}\s*[ap]\.?m\.?", re.IGNORECASE)
+    rows = []
+    for match in re.finditer(rf"{at(start)}\s*(?:-|–|—|to)\s*{at(end)}", text, re.IGNORECASE):
+        before = text[:match.start()]
+        row_start = max((b.end() for b in boundary.finditer(before, max(0, match.start() - 300))), default=0)
+        score = sum(w in before[row_start:].lower() for w in words)
+        after = re.split(r"\d", text[match.end():], maxsplit=1)[0]
+        days = set(DAYS) if re.search(r"\bevery\s*day\b|\bdaily\b", after, re.IGNORECASE) else days_in(after)
+        if score and days:
+            rows.append((score, frozenset(days)))
+    best = {days for score, days in rows if score == max((r[0] for r in rows), default=0)}
+    return [d for d in DAYS if d in next(iter(best))] if len(best) == 1 else None
+
+
+# A schedule's notes, like "Special days (notes, not separate events)" or a table of topics per week: not items or breaks.
+NOTES_HEADING = re.compile(r"\bnot\s+(?:separate\s+|actual\s+)?(?:events|items|tasks)\b", re.IGNORECASE)
+TIME_RANGE = re.compile(r"\d{1,2}:\d{2}\s*(?:[ap]\.?m\.?)?\s*(?:-|–|—|to)\s*\d{1,2}:\d{2}", re.IGNORECASE)
+
+
+def split_notes(text: str) -> tuple[str, str]:
+    """(the rest, the notes): a notes table runs from its heading to the next row with times, or the end."""
+    rest, notes, in_notes = [], [], False
+    for line in text.splitlines():
+        if NOTES_HEADING.search(line):
+            in_notes = True
+        elif in_notes and TIME_RANGE.search(line):
+            in_notes = False
+        (notes if in_notes else rest).append(line)
+    return "\n".join(rest), "\n".join(notes)
+
+
 def check(data: dict, now: datetime, text: str | None) -> Checked:
     tz = now.tzinfo
     window = semester_window(data, text)
     course = course_code(str(data.get("course") or ""))
     notes, dropped = [], []
+    notes_text = split_notes(text)[1] if text else ""
+
+    def in_notes(title: str, day: date | None) -> bool:  # a row of the schedule's notes: its words and its date are there
+        words = {w for w in re.findall(r"[a-z]{3,}", title.lower()) if w not in STOP_WORDS}
+        return bool(notes_text and day and words) and all(w in notes_text.lower() for w in words) and mentions_date(notes_text, day)
 
     def fix_year(raw) -> date | None:
         try:
             day = date.fromisoformat(str(raw or "")[:10])
         except ValueError:
             return None
+        if text and written_with_year(text, day):  # written out with this year: nothing to fix
+            return day
         if window and not window[0] <= day <= window[1]:
             for year in sorted({window[0].year, window[1].year}):
                 try:
@@ -394,49 +466,90 @@ def check(data: dict, now: datetime, text: str | None) -> Checked:
             notes.append(f"moved {raw} to {day.year}")
         return day
 
+    # A titled row of a personal schedule ("Gym") keeps its own name, with a course code in front only if there is one.
+    code = re.search(r"\b[A-Z]{2,5}\s?\d{3,4}[A-Z]?\b", str(data.get("course") or ""))
     meetings, raw_meetings = [], []
     for m in data.get("meetings") or []:
         days = [d[:3].title() for d in m.get("days") or [] if d[:3].title() in DAYS]
         start, end = clock(m.get("start")), clock(m.get("end"))
         if not days or not start or not end:
             continue
-        if end <= start and int(end[:2]) < 12:  # "12:40 - 2:00" without PM
-            end = f"{int(end[:2]) + 12:02d}{end[2:]}"
+        overnight = False
+        if end <= start:
+            if int(end[:2]) < 12 and not has_am_pm(m.get("end")):  # "12:40 - 2:00" without PM
+                end = f"{int(end[:2]) + 12:02d}{end[2:]}"
+            else:  # "11:30 PM - 7:30 AM": it ends the next morning
+                overnight = end < start
+        if end == start:
+            continue
         kind = str(m.get("kind") or "class")
+        title = str(m.get("title") or "").strip()
         # The model has read "Monday, Wednesday, and Friday" as every weekday: the text, where there is one, decides.
-        written = days_from_text(text, kind, start) if text else None
+        # A schedule's own rows are found by their times and title (many share a start time; a long title wraps).
+        written = None
+        if text and title:
+            written = row_days(text, title, start, end)
+        if text and written is None and kind.lower() != "other":
+            written = days_from_text(text, kind, start)
         if written and written != days:
-            notes.append(f"{course} {kind}: days corrected to {'/'.join(written)} from the syllabus text "
+            notes.append(f"{title or f'{course} {kind}'}: days corrected to {'/'.join(written)} from the text "
                          f"(read as {'/'.join(days)})")
             days = written
-        raw_meetings.append({"kind": kind, "days": days, "start": start, "end": end})
+        if title:
+            name = title if not code or code.group(0).lower() in title.lower() else f"{code.group(0)} {title}"
+        else:
+            name = f"{course} {kind.title()}".strip()
+        raw_meetings.append({"kind": kind, "name": name, "routine": bool(title), "days": days, "start": start, "end": end,
+                             "overnight": overnight, "first": m.get("first_date"), "until": m.get("until")})
 
     first_day, last_day = fix_year(data.get("term_start")), fix_year(data.get("term_end"))
     breaks = []
     for b in data.get("no_class") or []:
         start_day, end_day = fix_year(b.get("start")), fix_year(b.get("end"))
+        if start_day and notes_text and mentions_date(notes_text, start_day):  # "Christmas: gym may be closed" is a note
+            notes.append(f"not a day off: {b.get('reason') or start_day} (from the schedule's notes)")
+            continue
         if start_day:
             breaks.append((start_day, end_day if end_day and end_day >= start_day else start_day))
+    seen_meetings = set()
     for m in raw_meetings:
-        if not (first_day and last_day and first_day < last_day):
-            dropped.append(f"{course} {m['kind']}: the semester's first and last day weren't found")
+        # A row's own first and last day; otherwise the semester's.
+        first, last = fix_year(m["first"]) or first_day, fix_year(m["until"]) or last_day
+        label = m["name"] if m["routine"] else f"{course} {m['kind']}"
+        if not (first and last and first <= last):
+            dropped.append(f"{label}: " + ("its first and last day weren't found" if m["routine"]
+                                           else "the semester's first and last day weren't found"))
             continue
-        if last_day < now.date():  # an old syllabus (one from 2024 was imported): no classes left to add
-            dropped.append(f"{course} {m['kind']}: the semester ended on {last_day:%B} {last_day.day}, {last_day.year}")
+        if last < now.date():  # an old syllabus (one from 2024 was imported): no classes left to add
+            dropped.append(f"{label}: " + (f"it ended on {last:%B} {last.day}, {last.year}" if m["routine"]
+                                           else f"the semester ended on {last:%B} {last.day}, {last.year}"))
             continue
-        skip = [first_day + timedelta(days=k) for k in range((last_day - first_day).days + 1)]
-        skip = [d.isoformat() for d in skip if any(a <= d <= b for a, b in breaks) and DAYS[d.weekday()] in m["days"]]
-        meetings.append({"name": f"{course} {m['kind'].title()}".strip(), "days": m["days"], "start": m["start"],
-                         "end": m["end"], "first_day": first_day, "last_day": last_day, "skip_dates": skip})
+        happens = [first + timedelta(days=k) for k in range((last - first).days + 1) if DAYS[(first + timedelta(days=k)).weekday()] in m["days"]]
+        if not happens:
+            dropped.append(f"{label}: none of its days falls between {first} and {last}")
+            continue
+        key = (m["name"].lower(), tuple(m["days"]), m["start"], first)
+        if key in seen_meetings:
+            continue
+        seen_meetings.add(key)
+        skip = [d.isoformat() for d in happens if any(a <= d <= b for a, b in breaks)]
+        meetings.append({"name": m["name"], "days": m["days"], "start": m["start"], "end": m["end"], "first_day": first,
+                         "last_day": last, "skip_dates": skip, "overnight": m["overnight"], "routine": m["routine"]})
 
     items, seen = [], set()
+    # A personal schedule (it has its own titled rows) gets no name in front of its items unless it has a course code.
+    prefix = course if code or not any(m["routine"] for m in raw_meetings) else ""
+    from_notes = 0
     for raw in expand_series(data.get("items") or []):
         title = str(raw.get("title") or "").strip()
         if not title:
             continue
-        if course and course.lower() not in title.lower():
-            title = f"{course} {title}"
         day = fix_year(raw.get("date"))
+        if NOTES_HEADING.search(title) or in_notes(title, day):  # the document says these aren't events
+            from_notes += 1
+            continue
+        if prefix and prefix.lower() not in title.lower():
+            title = f"{prefix} {title}"
         if day is None:
             dropped.append(f"{title}: {raw.get('date')!r} isn't a real date")
             continue
@@ -482,6 +595,8 @@ def check(data: dict, now: datetime, text: str | None) -> Checked:
         seen.add(key)
         items.append({"title": title, "kind": "event" if timed else "deadline", "start": begin, "end": finish,
                       "notes": item_notes})
+    if from_notes:
+        notes.append(f"left out {from_notes} entries from the schedule's notes, which aren't events")
     return Checked(items, meetings, dropped, sorted(set(notes)))
 
 
@@ -510,14 +625,18 @@ def suggest(ctx: ToolContext, checked: Checked) -> list[str]:
         first = next(m["first_day"] + timedelta(days=k) for k in range(7)
                      if DAYS[(m["first_day"] + timedelta(days=k)).weekday()] in m["days"])
         start = datetime.combine(first, datetime.strptime(m["start"], "%H:%M").time(), tzinfo=tz)
-        end = datetime.combine(first, datetime.strptime(m["end"], "%H:%M").time(), tzinfo=tz)
+        end_day = first + timedelta(days=1) if m.get("overnight") else first  # sleep: 11:30 PM to 7:30 AM the next day
+        end = datetime.combine(end_day, datetime.strptime(m["end"], "%H:%M").time(), tzinfo=tz)
         rule = f"FREQ=WEEKLY;BYDAY={','.join(RRULE_DAYS[d] for d in m['days'])};UNTIL={m['last_day']:%Y%m%d}"
         if m["skip_dates"]:  # days without class (breaks), as an extension the app's calendar reads
             rule += ";X-SKIP=" + ",".join(d.replace("-", "") for d in m["skip_dates"])
+        routine = m.get("routine", False)
         suggestion = ctx.store.add_suggestion(ctx.user_id, {
-            "type": "CREATE_EVENT", "target_id": None, "description": "Weekly class from your syllabus",
+            "type": "CREATE_EVENT", "target_id": None,
+            "description": "Repeats, from your schedule" if routine else "Weekly class from your syllabus",
             "proposed_change": {"name": m["name"], "start": start.isoformat(), "end": end.isoformat(),
-                                "recurrence_rule": rule, "days": m["days"], "skip_dates": m["skip_dates"], "source": "syllabus"},
+                                "recurrence_rule": rule, "days": m["days"], "skip_dates": m["skip_dates"], "source": "syllabus",
+                                **({"routine": True} if routine else {})},
             "depends_on": [], "created_at": ctx.now.isoformat(),
             "expires_at": datetime.combine(m["last_day"], datetime.max.time(), tzinfo=tz).isoformat(),
         })
@@ -548,7 +667,8 @@ def import_syllabus(ctx: ToolContext, reader: Reader, data: bytes, filename: str
         "needs_check": [f"{i['title']}: {'; '.join(i['notes'])}" for i in checked.items if i["notes"]],
         "left_out": checked.dropped, "fixes": checked.notes, "seconds": round(time.perf_counter() - started, 1),
         "dates_not_imported": missing,
-        "summary": (f"Suggested {len(checked.items)} dated items and {len(checked.meetings)} weekly classes. Nothing "
+        "summary": (f"Suggested {len(checked.items)} dated items and {len(checked.meetings)} repeating events (weekly "
+                    "classes and a schedule's routines). Nothing "
                     "changes until the user accepts them. Tell the user how many were suggested, name any that need "
                     "checking, and ask them to review the suggestions; don't repeat the dates yourself."
                     + (f" These dates are in the syllabus but weren't imported: {', '.join(missing)}. Ask the user "
@@ -561,8 +681,8 @@ IMPORT_SYLLABUS_TOOL = {
     "function": {
         "name": "import_syllabus",
         "description": (
-            "Read a syllabus the user uploaded (PDF or photo) and suggest all its deadlines, exams and weekly "
-            "classes at once. Use this instead of proposing syllabus items one by one. Nothing changes until "
+            "Read a syllabus or schedule the user uploaded (PDF or photo) and suggest all its deadlines, exams, weekly "
+            "classes and repeating events at once. Use this instead of proposing them one by one. Nothing changes until "
             "the user accepts the suggestions."
         ),
         "parameters": {

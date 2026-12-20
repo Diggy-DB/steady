@@ -146,7 +146,7 @@ export function Timeline({ date, events, suggestions, onOpenEvent }) {
             <span className="grid-line" style={{ top: (h - first) * HOUR_PX }} />
           </div>
         ))}
-        {lanes(items).map((e) => <EventBlock key={e.event_id} e={e} style={place(e)} onOpen={onOpenEvent} />)}
+        {lanes(items).map((e) => <EventBlock key={`${e.event_id}-${e.start_date}`} e={e} style={place(e)} onOpen={onOpenEvent} />)}
         {lanes(ghosts).map((g) => (
           <div key={g.id} className={`ev ghost ${place(g).height < 38 ? "short" : ""}`} style={place(g)}>
             <span className="t">Proposed: {g.name}</span>
@@ -178,7 +178,7 @@ export function Agenda({ date, events, onOpenEvent }) {
       nowShown = true;
     }
     rows.push(
-      <li key={e.event_id}>
+      <li key={`${e.event_id}-${e.start_date}`}>
         <span className="when">{clock(e.start_time)}</span>
         <EventBlock e={e} onOpen={onOpenEvent} />
       </li>,
@@ -411,7 +411,9 @@ export function TaskList({
   date, tasks, events = [], checks = [], onTickEvent, onUpdateTask, onDeleteTask, onAddTask, adding, setAdding, focused = {},
 }) {
   const mine = tasks.filter((t) => t.date === date);
-  const dayEvents = onTickEvent ? eventsOn(events, date) : [];
+  // Each event once: an overnight one (sleep) is on the list of the day it starts, not again the morning after.
+  const dayEvents = onTickEvent ? eventsOn(events, date).filter((e) => e.start_date === date
+    || !events.some((o) => o.event_id === e.event_id && o.start_date === date)) : [];
   const ticked = new Set(checks.filter((c) => c.date === date).map((c) => String(c.event_id)));
   const total = dayEvents.length + mine.length;
   const done = mine.filter((t) => t.status === "COMPLETED").length + dayEvents.filter((e) => ticked.has(String(e.event_id))).length;

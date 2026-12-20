@@ -318,13 +318,20 @@ def file_kind(data: bytes) -> str | None:
 def import_reply(summary: dict, made: list[dict]) -> str:
     """What the chat says when an import is done. Written by code, so the counts are always right."""
     tasks = sum(1 for s in made if s["type"] == "CREATE_TASK")
-    weekly = sum(1 for s in made if s["proposed_change"].get("recurrence_rule"))
-    events = len(made) - tasks - weekly
+    routines = sum(1 for s in made if s["proposed_change"].get("routine"))  # a personal schedule's repeating rows
+    weekly = sum(1 for s in made if s["proposed_change"].get("recurrence_rule")) - routines
+    events = len(made) - tasks - weekly - routines
     course = summary.get("course") or "your syllabus"
     how = {"text": "the PDF's text", "vision": "the page images", "ocr": "the page images"}[summary["read_as"]]
     parts = [f"I read {course} (from {how}) and made {len(summary['suggestion_ids'])} suggestions: "
              f"{tasks} deadline{'s' * (tasks != 1)} as tasks, {events} exam{'s' * (events != 1)} or "
              f"session{'s' * (events != 1)}, and {weekly} weekly class{'es' * (weekly != 1)}."]
+    if routines:  # a schedule: say what's in it, leaving out the kinds it has none of
+        counts = [f"{routines} repeating event{'s' * (routines != 1)}"] + [text for n, text in (
+            (tasks, f"{tasks} deadline{'s' * (tasks != 1)} as tasks"), (events, f"{events} one-time event{'s' * (events != 1)}"),
+            (weekly, f"{weekly} weekly class{'es' * (weekly != 1)}")) if n]
+        listed = counts[0] if len(counts) == 1 else ", ".join(counts[:-1]) + " and " + counts[-1]
+        parts = [f"I read {course} (from {how}) and made {len(summary['suggestion_ids'])} suggestions: {listed}."]
     if not summary["suggestion_ids"]:
         parts = [f"I read {course} (from {how}) but found nothing dated that's still coming up."]
     if summary["needs_check"]:

@@ -1,6 +1,6 @@
 // Repeating events with a last day ("repeat until"), in a real browser against a fake database: adding a weekly event,
-// changing a series' last day (its skipped days kept), turning a one-off event into a weekly one, and a fixed
-// commitment with a last day in Settings.
+// changing a series' last day (its skipped days kept), turning a one-off event into a weekly one, a fixed
+// commitment with a last day in Settings, and a nightly event that runs past midnight.
 import { chromium } from "playwright";
 import { fakeSupabase } from "./fakedb.mjs";
 const SITE = process.argv[2];
@@ -94,6 +94,17 @@ await card.getByRole("button", { name: "Add commitment" }).click(); await page.w
 const shift = tables.calendar_events.find((e) => e.name === "Work shift");
 check("a commitment is saved with its last day", shift?.recurrence_rule === "FREQ=WEEKLY;BYDAY=MO;UNTIL=20990501" && shift.changeable === false, JSON.stringify(shift));
 check("and listed with it", /until May 1/.test(await card.innerText()), (await card.innerText()).replace(/\s+/g, " ").slice(0, 200));
+
+// 5. A repeating event that runs past midnight (sleep, imported from a schedule): every night ends the next morning.
+tables.calendar_events.push({ event_id: 9, user_id: USER, name: "Sleep", start_date: plus(-1), start_time: "23:30:00", end_date: today,
+  end_time: "07:30:00", recurrence_rule: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU", changeable: true, created_by: "AI" });
+await page.goto(SITE); await page.waitForTimeout(1500);
+const sleeps = await page.locator(".timeline .ev", { hasText: "Sleep" }).evaluateAll((els) => els.map((el) => el.getAttribute("aria-label")));
+check("today shows last night's sleep ending and tonight's starting", sleeps.length === 2
+  && sleeps.includes(`Sleep, 11:30 PM ${NAMES[(todayDay + 6) % 7]} – 7:30 AM`) && sleeps.includes(`Sleep, 11:30 PM – 7:30 AM ${NAMES[(todayDay + 1) % 7]}`), sleeps.join(" | "));
+const sleepRows = page.locator(".task-list .task-row", { hasText: "Sleep" });
+check("and lists it once in the to-do list, for tonight", (await sleepRows.count()) === 1 && /11:30 PM – 7:30 AM/.test(await sleepRows.first().innerText()),
+  (await sleepRows.allInnerTexts()).join(" | ").replace(/\s+/g, " "));
 check("no page errors", errors.length === 0, errors.join("; "));
 
 await browser.close();
