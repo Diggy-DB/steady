@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>org.steady.reminders-sync</string>
+  <key>CFBundleName</key><string>Steady Reminders Sync</string>
+  <key>CFBundleDisplayName</key><string>Steady Reminders Sync</string>
+  <key>CFBundleExecutable</key><string>steady-reminders-sync</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <!-- No Dock icon or menu: it runs in the background. -->
+  <key>LSUIElement</key><true/>
+  <key>NSRemindersFullAccessUsageDescription</key>
+  <string>Keeps the Steady list in Reminders and your Steady to-do list the same: ticks, names and days, both ways.</string>
+  <key>NSRemindersUsageDescription</key>
+  <string>Keeps the Steady list in Reminders and your Steady to-do list the same: ticks, names and days, both ways.</string>
+</dict></plist>
