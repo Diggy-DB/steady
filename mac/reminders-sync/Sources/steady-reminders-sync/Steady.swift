@@ -77,7 +77,7 @@ protocol TaskBackend {
     func delete(_ id: Int64) async throws
     /// Events that may happen on that day: repeating ones, and one-off ones going on then.
     func events(on day: String) async throws -> [SteadyEvent]
-    /// The events ticked off on that day.
+    /// The events done on that day ("Doing" isn't done: not ticked in Reminders, like a task in progress).
     func checks(on day: String) async throws -> Set<Int64>
     func setCheck(_ check: EventCheck) async throws
 }
@@ -152,19 +152,19 @@ final class SteadyBackend: TaskBackend {
     }
 
     func checks(on day: String) async throws -> Set<Int64> {
-        let data = try await request("GET", "rest/v1/event_checks?select=event_id&date=eq.\(day)")
+        let data = try await request("GET", "rest/v1/event_checks?select=event_id&date=eq.\(day)&status=eq.COMPLETED")
         let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] ?? []
         return Set(rows.compactMap { ($0["event_id"] as? NSNumber)?.int64Value })
     }
 
     func setCheck(_ check: EventCheck) async throws {
-        if check.done {  // like the website: ticking twice is fine
-            let body = try JSONSerialization.data(withJSONObject: ["event_id": check.eventId, "date": check.date])
+        if check.done {  // Done, also if it was Doing
+            let body = try JSONSerialization.data(withJSONObject: ["event_id": check.eventId, "date": check.date, "status": "COMPLETED"])
             _ = try await request("POST", "rest/v1/event_checks?on_conflict=user_id,event_id,date", body: body,
-                                  prefer: "resolution=ignore-duplicates,return=minimal")
-        } else {
-            _ = try await request("DELETE", "rest/v1/event_checks?event_id=eq.\(check.eventId)&date=eq.\(check.date)",
-                                  prefer: "return=minimal")
+                                  prefer: "resolution=merge-duplicates,return=minimal")
+        } else {  // unticked in Reminders: back to To do, but a Doing set in Steady meanwhile stays
+            _ = try await request("DELETE", "rest/v1/event_checks?event_id=eq.\(check.eventId)&date=eq.\(check.date)"
+                                  + "&status=eq.COMPLETED", prefer: "return=minimal")
         }
     }
 
@@ -248,6 +248,7 @@ final class FileBackend: TaskBackend {
     struct CheckRow: Codable, Equatable {
         var event_id: Int64
         var date: String
+        var status: String?  // nil: a tick from before Doing existed (Done)
     }
 
     struct Contents: Codable {
@@ -311,14 +312,19 @@ final class FileBackend: TaskBackend {
     }
 
     func checks(on day: String) async throws -> Set<Int64> {
-        Set((try load().checks ?? []).filter { $0.date == day }.map(\.event_id))
+        Set((try load().checks ?? []).filter { $0.date == day && ($0.status ?? "COMPLETED") == "COMPLETED" }.map(\.event_id))
     }
 
     func setCheck(_ check: EventCheck) async throws {
         var contents = try load()
-        let row = CheckRow(event_id: check.eventId, date: check.date)
-        var checks = (contents.checks ?? []).filter { $0 != row }
-        if check.done { checks.append(row) }
+        let same = { (row: CheckRow) in row.event_id == check.eventId && row.date == check.date }
+        var checks = contents.checks ?? []
+        if check.done {
+            checks.removeAll(where: same)
+            checks.append(CheckRow(event_id: check.eventId, date: check.date, status: "COMPLETED"))
+        } else {
+            checks.removeAll { same($0) && ($0.status ?? "COMPLETED") == "COMPLETED" }
+        }
         contents.checks = checks
         try save(contents)
     }

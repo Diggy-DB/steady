@@ -31,7 +31,7 @@ export async function loadMonth(year, month) {
     supabase.from("tasks").select("*").gte("date", first).lte("date", last).order("date"),
     supabase.from("journals").select("*").gte("date", first).lte("date", last),
     // Events ticked off in the to-do list, one row per event and day.
-    supabase.from("event_checks").select("event_id, date").gte("date", first).lte("date", last),
+    supabase.from("event_checks").select("event_id, date, status").gte("date", first).lte("date", last),
   ]);
   const all = [...check(events), ...check(repeating).flatMap((row) => expandEvent(row, first, last))]
     .map(shortTimes)
@@ -90,15 +90,14 @@ export async function deleteTask(taskId) {
   check(await supabase.from("tasks").delete().eq("task_id", taskId));
 }
 
-// Tick a calendar event off in the to-do list on one day (each day of a weekly class on its own), or untick it.
-// Ticking twice (a double click) is fine: the second one is ignored.
-export async function tickEvent(eventId, date) {
-  check(await supabase.from("event_checks").upsert({ event_id: eventId, date },
-    { onConflict: "user_id,event_id,date", ignoreDuplicates: true }));
-}
-
-export async function untickEvent(eventId, date) {
-  check(await supabase.from("event_checks").delete().eq("event_id", eventId).eq("date", date));
+// A calendar event's status in the to-do list on one day (each day of a weekly class on its own), like a task's:
+// "IN_PROGRESS" (Doing) or "COMPLETED" (Done) is a row; null (To do) is no row.
+export async function setEventStatus(eventId, date, status) {
+  if (!status) {
+    check(await supabase.from("event_checks").delete().eq("event_id", eventId).eq("date", date));
+    return;
+  }
+  check(await supabase.from("event_checks").upsert({ event_id: eventId, date, status }, { onConflict: "user_id,event_id,date" }));
 }
 
 // One journal entry per day (the database enforces it): edit the day's entry if it
@@ -200,8 +199,10 @@ export async function deleteGoal(goalId) {
 
 // ---- Focus sessions (focus_sessions): time actually spent, from the focus timer. ----
 
-export async function saveFocusSession({ task_id = null, label = "", started_at, minutes }) {
-  check(await supabase.from("focus_sessions").insert({ task_id, label: label.slice(0, 200), started_at, minutes }));
+export async function saveFocusSession({ task_id = null, event_id = null, label = "", started_at, minutes }) {
+  // (event_id only when there is one, so focusing on a task still works before the Dec 21 migration)
+  const row = { task_id, label: label.slice(0, 200), started_at, minutes, ...(event_id ? { event_id } : {}) };
+  check(await supabase.from("focus_sessions").insert(row));
 }
 
 // Minutes focused per task id, for the tasks shown.
@@ -210,6 +211,20 @@ export async function loadFocusTotals(taskIds) {
   const rows = check(await supabase.from("focus_sessions").select("task_id, minutes").in("task_id", taskIds));
   const totals = {};
   for (const r of rows) totals[r.task_id] = (totals[r.task_id] ?? 0) + r.minutes;
+  return totals;
+}
+
+// Minutes focused on events, per event and day ("eventId|YYYY-MM-DD", the day it was started on): a weekly class's
+// time shows on the day it was spent.
+export async function loadEventFocus(eventIds) {
+  if (!eventIds.length) return {};
+  const rows = check(await supabase.from("focus_sessions").select("event_id, minutes, started_at").in("event_id", eventIds));
+  const totals = {};
+  for (const r of rows) {
+    const d = new Date(r.started_at);
+    const key = `${r.event_id}|${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    totals[key] = (totals[key] ?? 0) + r.minutes;
+  }
   return totals;
 }
 

@@ -4,7 +4,8 @@ import { Stop, X } from "./ui/icons";
 
 // The focus timer: 25 minutes on one task (a Pomodoro), shown as a bar at the bottom. It's kept in localStorage, so a
 // reload or a closed tab doesn't lose it. At zero, or on Stop after at least a minute, the time is saved
-// (focus_sessions) and the task shows how long you've focused on it. Started from a task's ▶ (startFocus).
+// (focus_sessions) and the task (or event, that day) shows how long you've focused on it. Started from a ▶ in the
+// to-do list (startFocus).
 
 const KEY = "steady.focus";
 export const FOCUS_MINUTES = 25;
@@ -28,8 +29,9 @@ function write(value) {
   window.dispatchEvent(new CustomEvent("steady-focus", { detail: value }));
 }
 
-export function startFocus(task, minutes = FOCUS_MINUTES) {
-  write({ task_id: Number(task.task_id) || null, label: task.name, startedAt: Date.now(), minutes });
+// On a task, or on a calendar event in the to-do list ({ event_id, name }).
+export function startFocus(item, minutes = FOCUS_MINUTES) {
+  write({ task_id: Number(item.task_id) || null, event_id: Number(item.event_id) || null, label: item.name, startedAt: Date.now(), minutes });
 }
 
 const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -65,7 +67,8 @@ function FocusTimer({ onSaved }) {
     setFocus(null);
     try {
       if (save && minutes >= 1) {
-        await saveFocusSession({ task_id: ended.task_id, label: ended.label, started_at: new Date(ended.startedAt).toISOString(), minutes });
+        await saveFocusSession({ task_id: ended.task_id, event_id: ended.event_id ?? null, label: ended.label,
+          started_at: new Date(ended.startedAt).toISOString(), minutes });
         onSaved?.();
         setMessage(minutes >= ended.minutes
           ? `Done: ${minutes} minutes on ${ended.label}. Take a 5-minute break.`

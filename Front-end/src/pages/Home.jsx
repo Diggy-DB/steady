@@ -6,12 +6,12 @@ import OverviewHero, { overviewMarquee, overviewTiles } from "../components/home
 import MonthCalendar from "../components/MonthCalendar";
 import SuggestionCard from "../components/home/SuggestionCard";
 import DaySheet from "../components/home/DaySheet";
-import { AddEventDialog, EventDialog, JournalView, TaskList, Timeline, eventsOn, sortSuggestions } from "../components/home/Day";
+import { AddEventDialog, EventDialog, JournalView, TaskList, Timeline, eventStatus, eventsOn, sortSuggestions } from "../components/home/Day";
 import ChatWidget from "../components/ChatWidget";
 import FocusTimer from "../components/FocusTimer";
 import PlanWeek from "../components/home/PlanWeek";
 import { ai } from "../lib/ai";
-import { dateString, loadFocusTotals } from "../lib/data";
+import { dateString, loadEventFocus, loadFocusTotals } from "../lib/data";
 import { suggestionDay } from "../lib/suggestions";
 import { useIsPhone } from "../lib/useIsPhone";
 
@@ -32,13 +32,19 @@ function Home({
   const [chatRequest, setChatRequest] = useState(null);
   const [answers, setAnswers] = useState({}); // suggestion id -> {status, error, answering, suggestion}
   const [showAll, setShowAll] = useState(false);
-  // Minutes focused per task (the focus timer), shown on each task; read again after a session is saved.
+  // Minutes focused per task, and per event and day (the focus timer), shown in the to-do list; read again after a
+  // session is saved.
   const [focused, setFocused] = useState({});
+  const [focusedEvents, setFocusedEvents] = useState({});
   const [focusSaves, setFocusSaves] = useState(0);
   useEffect(() => {
     loadFocusTotals(data.tasks.map((t) => t.task_id)).then(setFocused).catch(() => setFocused({}));
   }, [data.tasks, focusSaves]);
-  const taskHandlers = { ...handlers, focused };
+  const eventIds = [...new Set(data.events.map((e) => e.event_id))].sort().join(",");
+  useEffect(() => {
+    loadEventFocus(eventIds ? eventIds.split(",").map(Number) : []).then(setFocusedEvents).catch(() => setFocusedEvents({}));
+  }, [eventIds, focusSaves]);
+  const taskHandlers = { ...handlers, focused, focusedEvents };
   const planned = () => {
     onSuggestionsChanged();
     reload();
@@ -118,7 +124,7 @@ function Home({
     const dayEvents = eventsOn(data.events, selectedDate);
     const dayTasks = data.tasks.filter((t) => t.date === selectedDate);
     const dayDone = dayTasks.filter((t) => t.status === "COMPLETED").length
-      + dayEvents.filter((e) => data.checks.some((c) => c.date === selectedDate && String(c.event_id) === String(e.event_id))).length;
+      + dayEvents.filter((e) => eventStatus(data.checks, e.event_id, selectedDate) === "COMPLETED").length;
     const daySuggestions = pending.filter((s) => s.status === "PENDING" && suggestionDay(s) === selectedDate);
     return (
       <div className="home">

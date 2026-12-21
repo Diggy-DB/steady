@@ -647,8 +647,29 @@ if (process.argv.length > 12) {
     await db.exec(`reset role`);
     return r;
   }));
+  if (process.argv.length > 13) {  // twelfth migration: "Doing" for events, and focus time on an event
+    check("a tick made before is Done", (await as(db, E, `select status from public.event_checks`)).rows[0]?.status === "COMPLETED");
+    await as(db, E, `insert into public.event_checks (event_id, date, status) values ($1, '2026-12-22', 'IN_PROGRESS')`, [weekly]);
+    check("an event can be Doing for a day", (await as(db, E, `select status from public.event_checks where date = '2026-12-22'`))
+      .rows[0]?.status === "IN_PROGRESS");
+    await as(db, E, `insert into public.event_checks (event_id, date, status) values ($1, '2026-12-22', 'COMPLETED')
+      on conflict (user_id, event_id, date) do update set status = excluded.status`, [weekly]);
+    check("then Done, the same day's row", (await as(db, E, `select status from public.event_checks where date = '2026-12-22'`))
+      .rows.map((r) => r.status).join() === "COMPLETED");
+    check("no other statuses", await fails(as(db, E,
+      `insert into public.event_checks (event_id, date, status) values ($1, '2026-12-24', 'NOT_STARTED')`, [weekly])));
+    await as(db, E, `insert into public.focus_sessions (event_id, label, started_at, minutes) values ($1, 'CSE 232 lecture', now(), 25)`, [weekly]);
+    check("focus time can be on an event", (await as(db, E, `select event_id, minutes from public.focus_sessions`)).rows
+      .some((r) => String(r.event_id) === String(weekly) && r.minutes === 25));
+    check("not on someone else's event", await fails(as(db, F,
+      `insert into public.focus_sessions (event_id, started_at, minutes) values ($1, now(), 25)`, [weekly])));
+  }
   await as(db, E, `delete from public.calendar_events where event_id = $1`, [weekly]);
   check("deleting the event takes its ticks with it", (await db.query(`select count(*)::int as n from public.event_checks`)).rows[0].n === 0);
+  if (process.argv.length > 13) {
+    check("and keeps the focus time, without the event", (await as(db, E, `select event_id, minutes from public.focus_sessions`)).rows
+      .some((r) => r.event_id === null && r.minutes === 25));
+  }
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nAll checks passed");

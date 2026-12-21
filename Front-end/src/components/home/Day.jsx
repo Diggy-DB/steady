@@ -405,18 +405,27 @@ const CHIP = { NOT_STARTED: ["To do", ""], IN_PROGRESS: ["Doing", "doing"], COMP
 
 const focusedText = (minutes) => (minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60 ? `${minutes % 60} min` : ""}`.trim() : `${minutes} min`);
 
-// The day's to-do list: its calendar events first, at their times (they stay in the calendar too; ticking one off
-// changes nothing there), then its tasks (which aren't in the calendar: they can be done any time that day).
+// An event's status in the to-do list on a day, like a task's: no row is "To do"; a row is Doing or Done (a tick made
+// before Doing existed has no status: Done).
+export function eventStatus(checks, eventId, date) {
+  const row = checks.find((c) => c.date === date && String(c.event_id) === String(eventId));
+  return row ? row.status ?? "COMPLETED" : "NOT_STARTED";
+}
+
+// The day's to-do list: its calendar events first, at their times (they stay in the calendar too; their status
+// changes nothing there), then its tasks (which aren't in the calendar: they can be done any time that day). Both go
+// To do › Doing › Done, and both have the focus timer's ▶.
 export function TaskList({
-  date, tasks, events = [], checks = [], onTickEvent, onUpdateTask, onDeleteTask, onAddTask, adding, setAdding, focused = {},
+  date, tasks, events = [], checks = [], onEventStatus, onUpdateTask, onDeleteTask, onAddTask, adding, setAdding, focused = {},
+  focusedEvents = {},
 }) {
   const mine = tasks.filter((t) => t.date === date);
   // Each event once: an overnight one (sleep) is on the list of the day it starts, not again the morning after.
-  const dayEvents = onTickEvent ? eventsOn(events, date).filter((e) => e.start_date === date
+  const dayEvents = onEventStatus ? eventsOn(events, date).filter((e) => e.start_date === date
     || !events.some((o) => o.event_id === e.event_id && o.start_date === date)) : [];
-  const ticked = new Set(checks.filter((c) => c.date === date).map((c) => String(c.event_id)));
   const total = dayEvents.length + mine.length;
-  const done = mine.filter((t) => t.status === "COMPLETED").length + dayEvents.filter((e) => ticked.has(String(e.event_id))).length;
+  const done = mine.filter((t) => t.status === "COMPLETED").length
+    + dayEvents.filter((e) => eventStatus(checks, e.event_id, date) === "COMPLETED").length;
   const [name, setName] = useState("");
   const [details, setDetails] = useState("");
 
@@ -443,20 +452,30 @@ export function TaskList({
       ) : (
         <ul className="task-list">
           {dayEvents.map((e) => {
-            const isDone = ticked.has(String(e.event_id));
+            const status = eventStatus(checks, e.event_id, date);
+            const [label, cls] = CHIP[status];
+            const next = NEXT[status];
+            const minutes = focusedEvents[`${e.event_id}|${date}`];
             return (
-              <li key={`event-${e.event_id}`} className={`task-row ${isDone ? "done" : ""}`}>
-                <button type="button" className="check-btn" onClick={() => onTickEvent(e.event_id, date, !isDone)}
-                  aria-label={`${e.name}, ${span(e)}: ${isDone ? "Done" : "To do"}. Change status`}>
-                  <span className={`check ${isDone ? "done" : ""}`}><Check /></span>
+              <li key={`event-${e.event_id}`} className={`task-row ${cls}`}>
+                <button type="button" className="check-btn" onClick={() => onEventStatus(e.event_id, date, next === "NOT_STARTED" ? null : next)}
+                  aria-label={`${e.name}, ${span(e)}: ${label}. Change status`}>
+                  <span className={`check ${cls}`}><Check /></span>
                 </button>
                 <span className="task-main">
                   <span className="task-name">{e.name}</span>
                   <span className="task-desc">{span(e)}</span>
+                  {minutes > 0 && <span className="task-desc focused">⏱ {focusedText(minutes)} focused</span>}
                 </span>
                 <span className="task-side">
                   <span className="tag fill-blue" title="From your calendar: it stays there too">Event</span>
-                  <span className={`status-chip ${isDone ? "done" : ""}`}>{isDone ? "Done" : "To do"}</span>
+                  <span className={`status-chip ${cls}`}>{label}</span>
+                  {status !== "COMPLETED" && (
+                    <button type="button" className="ghost-btn" onClick={() => startFocus({ event_id: e.event_id, name: e.name })}
+                      aria-label={`Focus on ${e.name} for 25 minutes`} title="Focus for 25 minutes">
+                      <Play />
+                    </button>
+                  )}
                 </span>
               </li>
             );

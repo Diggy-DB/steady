@@ -26,8 +26,7 @@ import {
   loadProfile,
   saveJournal,
   saveProfile,
-  tickEvent,
-  untickEvent,
+  setEventStatus,
   updateTask,
 } from "./lib/data";
 
@@ -239,14 +238,18 @@ function App() {
   }
 
   // A calendar event ticked off (or not) in the day's to-do list. It shows at once and goes back if saving fails.
-  async function handleTickEvent(eventId, date, done) {
-    const others = (checks) => checks.filter((c) => !(String(c.event_id) === String(eventId) && c.date === date));
-    const show = (ticked) => setData((d) => ({ ...d, checks: ticked ? [...others(d.checks), { event_id: eventId, date }] : others(d.checks) }));
-    show(done);
+  // An event's status in the to-do list for one day: null (To do), "IN_PROGRESS" (Doing) or "COMPLETED" (Done).
+  async function handleEventStatus(eventId, date, status) {
+    const same = (c) => String(c.event_id) === String(eventId) && c.date === date;
+    const before = data.checks.find(same)?.status ?? null;
+    const show = (value) => setData((d) => ({
+      ...d, checks: [...d.checks.filter((c) => !same(c)), ...(value ? [{ event_id: eventId, date, status: value }] : [])],
+    }));
+    show(status);
     try {
-      await (done ? tickEvent(eventId, date) : untickEvent(eventId, date));
+      await setEventStatus(eventId, date, status);
     } catch (err) {
-      show(!done);
+      show(before);
       setError(err.message);
     }
   }
@@ -338,7 +341,7 @@ function App() {
         onAddTask: handleAddTask,
         onUpdateTask: handleUpdateTask,
         onDeleteTask: handleDeleteTask,
-        onTickEvent: handleTickEvent,
+        onEventStatus: handleEventStatus,
         onSaveJournal: handleSaveJournal,
         onDeleteJournal: handleDeleteJournal,
       }}

@@ -8,7 +8,7 @@ as long as this Mac is awake (changes made while it sleeps sync when it wakes).
 - Tasks that aren't done get a reminder however old they are, and done ones from the last 7 days on. Tasks from
   imported school calendars (Canvas, D2L) stay out: they follow their own calendar.
 - Today's calendar events are in the list too, at their start times (no alerts): ticking one on either side ticks it
-  in Steady's to-do list. Events change in Steady only (a reminder follows its event's name and time). The next day,
+  in Steady's to-do list ("Doing" in Steady is "not ticked" in Reminders, like a task in progress). Events change in Steady only (a reminder follows its event's name and time). The next day,
   yesterday's leave Reminders (their ticks stay in Steady). Deleting an event's reminder hides it for the rest of the
   day; it never deletes the event.
 - A reminder with no day becomes a task for today. "In progress" in Steady is "not ticked" in Reminders.
