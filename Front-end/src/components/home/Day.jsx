@@ -427,7 +427,7 @@ export function eventStatus(checks, eventId, date) {
 // (Reflection), once; a done one's 💡 opens it again. `reflections` is null until that table exists: no questions.
 export function TaskList({
   date, tasks, events = [], checks = [], onEventStatus, onUpdateTask, onDeleteTask, onAddTask, adding, setAdding, focused = {},
-  focusedEvents = {}, reflections = null, onSaveReflection, goals = null, habits = null,
+  focusedEvents = {}, reflections = null, onSaveReflection, goals = null, habits = null, scroll = false,
 }) {
   const mine = tasks.filter((t) => t.date === date);
   // Each event once: an overnight one (sleep) is on the list of the day it starts, not again the morning after.
@@ -461,9 +461,27 @@ export function TaskList({
     return <span className="task-desc reflected">💡 {mine.enjoyed ? `Enjoyed: ${mine.enjoyed}` : mine.learned ? `Learned: ${mine.learned}` : "Reflected"}</span>;
   };
 
+  // `scroll` (Home on wide screens): the list scrolls inside its card, like the schedule. A day opens at the first thing
+  // not done yet (once each time the day is picked, not again on every tick); a task just added is shown (it's last).
+  const scroller = useRef(null);
+  const openedFor = useRef(null);
+  const added = useRef(false);
+  useEffect(() => {
+    const box = scroller.current;
+    if (!scroll || !box || total === 0 || openedFor.current === date) return;
+    openedFor.current = date;
+    const next = box.querySelector(".task-row:not(.done)");
+    box.scrollTop = next ? next.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 4 : 0;
+  }, [scroll, date, total]);
+  useEffect(() => {
+    if (added.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+    added.current = false;
+  }, [mine.length]);
+
   function handleAdd(e) {
     e.preventDefault();
     if (name.trim() === "") return;
+    added.current = true;
     // The same new task as the old day pop-up.
     onAddTask({ name, description: details, date, status: "NOT_STARTED", changeable: true, created_by: "USER" });
     setName("");
@@ -482,6 +500,8 @@ export function TaskList({
       {total === 0 ? (
         <p className="empty">No tasks yet. Add one or ask Steady.</p>
       ) : (
+        <div {...(scroll ? { className: "task-scroll", ref: scroller, tabIndex: 0, role: "region",
+          "aria-label": "The day's to-do list. Scroll for more." } : {})}>
         <ul className="task-list">
           {dayEvents.map((e) => {
             const status = eventStatus(checks, e.event_id, date);
@@ -563,6 +583,7 @@ export function TaskList({
             );
           })}
         </ul>
+        </div>
       )}
       {adding && (
         <form className="add-form" onSubmit={handleAdd}>

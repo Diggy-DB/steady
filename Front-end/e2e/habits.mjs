@@ -92,6 +92,8 @@ const say = async (page, button, text) => {
   await page.getByRole("button", { name: "Stop", exact: true }).click();
 };
 const strip = (page) => page.locator(".habit-strip .habit-chip").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
+// Wide screens: the Habit streaks card under AI suggestions, a row per habit.
+const card = (page) => page.locator(".habit-card .habit-row").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
 
 // ---- The day after skipped habits ----
 const tables = freshTables();
@@ -118,9 +120,16 @@ const { page, errors } = await open(tables);
 }
 
 // ---- Home: the streaks ----
-check("Home shows each habit's streak and today", (await strip(page)).join(" | ")
-  === "Gym: 7 in a row. Do it today to keep it. | Read: 0 in a row. Today.", (await strip(page)).join(" | "));
-check("a habit at risk stands out", await page.locator(".habit-chip.risk").count() === 1);
+check("Home shows each habit's streak and today", (await card(page)).join(" | ")
+  === "Gym: 7 in a row. Do it today to keep it. | Read: 0 in a row. Today.", (await card(page)).join(" | "));
+{
+  const firstCol = await page.locator(".day-cols > :first-child").evaluate((col) => [...col.querySelectorAll(":scope > .with-header h2")].map((h) => h.textContent.trim()));
+  check("in its own card, right under AI suggestions", firstCol.join(" | ") === "AI suggestions | Habit streaks", firstCol.join(" | "));
+  check("not in a strip at the top on wide screens", (await page.locator(".habit-strip").count()) === 0);
+  check("the card says how many are done today", (await page.locator(".habit-card .count-badge").getAttribute("aria-label")) === "0 of 2 done today");
+  check("and each habit's best", (await page.locator(".habit-card .habit-best").allTextContents()).join() === "best 7,best 6");
+}
+check("a habit at risk stands out", await page.locator(".habit-row.risk").count() === 1);
 const gymRow = page.locator(".task-row", { hasText: "Gym" });
 check("its row in the to-do list shows the streak", (await gymRow.locator(".habit-tag").textContent()).trim() === "7");
 await gymRow.locator(".check-btn").click(); await page.waitForTimeout(300);
@@ -137,8 +146,8 @@ await gymRow.locator(".check-btn").click(); await page.waitForTimeout(800);
   await page.waitForTimeout(800);
   check("the spoken answer is saved", tables.reflections[0]?.enjoyed === "The music was great.", JSON.stringify(tables.reflections));
 }
-check("Done: +1, and the streak is safe", (await strip(page))[0] === "Gym: 8 in a row. Done today." && (await gymRow.locator(".habit-tag").textContent()).trim() === "8",
-  (await strip(page)).join(" | "));
+check("Done: +1, and the streak is safe", (await card(page))[0] === "Gym: 8 in a row. Done today." && (await gymRow.locator(".habit-tag").textContent()).trim() === "8"
+  && (await page.locator(".habit-card .count-badge").getAttribute("aria-label")) === "1 of 2 done today", (await card(page)).join(" | "));
 
 // ---- Making a habit from a repeating event ----
 await page.locator('button.ev[aria-label^="Piano"]').click();
@@ -235,11 +244,47 @@ check("no page errors", errors.length === 0, errors.join(" | "));
 {
   const t = freshTables({ habits: false });
   const { page, errors } = await open(t, { withRpc: false });
-  check("before the migration: no question, no streaks", (await page.getByRole("dialog").count()) === 0 && (await page.locator(".habit-strip").count()) === 0
+  check("before the migration: no question, no streaks", (await page.getByRole("dialog").count()) === 0 && (await page.locator(".habit-strip, .habit-card").count()) === 0
     && (await page.locator(".habit-tag").count()) === 0);
   await page.locator('button.ev[aria-label^="Piano"]').click();
   check("and no habit in the event's dialog", (await page.getByRole("dialog", { name: "Piano" }).getByText("Make it a habit").count()) === 0);
   check("no page errors (before)", errors.length === 0, errors.join(" | "));
+}
+
+// ---- A long to-do list scrolls inside its card (wide screens) ----
+{
+  const t = freshTables();
+  t.habit_skips = [{ user_id: USER, date: "2026-12-27", missed: ["Gym", "Read"], reason: "" }];
+  for (const id of [1, 2, 3]) t.event_checks.push({ user_id: USER, event_id: id, date: TODAY, status: "COMPLETED" });
+  for (let i = 1; i <= 18; i++) t.tasks.push({ task_id: 100 + i, user_id: USER, name: `Task ${String(i).padStart(2, "0")}`, description: "",
+    date: TODAY, status: i <= 6 ? "COMPLETED" : "NOT_STARTED", changeable: true, created_by: "USER" });
+  const { page, errors } = await open(t);
+  const box = page.locator(".day-cols .task-scroll");
+  const sizes = await box.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
+  check("a long to-do list scrolls inside its card", sizes.scroll > sizes.client + 100, JSON.stringify(sizes));
+  const tall = async (name) => page.locator(".with-header", { has: page.getByRole("heading", { name, exact: true }) }).evaluate((el) => el.offsetHeight);
+  const [tasksH, scheduleH] = [await tall("Tasks"), await tall("Schedule")];
+  check("and the card is no taller than the schedule", tasksH <= scheduleH + 20, `${tasksH} vs ${scheduleH}`);
+  const topRow = () => box.evaluate((el) => {
+    const top = el.getBoundingClientRect().top;
+    return [...el.querySelectorAll(".task-row")].find((r) => r.getBoundingClientRect().bottom > top + 8)?.querySelector(".task-name").textContent;
+  });
+  check("it opens at the first thing not done yet", (await topRow()) === "Task 07", await topRow());
+  const before = await box.evaluate((el) => el.scrollTop);
+  await page.locator(".task-row", { hasText: "Task 07" }).locator(".check-btn").click(); await page.waitForTimeout(500);
+  check("ticking something doesn't make it jump", Math.abs((await box.evaluate((el) => el.scrollTop)) - before) < 2);
+  await page.getByRole("button", { name: "Task", exact: true }).click();
+  await page.getByLabel("Task name", { exact: true }).fill("Call the dentist");
+  await page.getByRole("button", { name: "Add task" }).click(); await page.waitForTimeout(800);
+  const shown = await box.evaluate((el) => {
+    const row = [...el.querySelectorAll(".task-row")].find((r) => r.textContent.includes("Call the dentist"));
+    if (!row) return "missing";
+    const a = el.getBoundingClientRect(), b = row.getBoundingClientRect();
+    return b.top >= a.top - 1 && b.bottom <= a.bottom + 1 ? "visible" : "hidden";
+  });
+  check("a task just added is shown", shown === "visible", shown);
+  check("the list can be reached by keyboard", (await box.getAttribute("tabindex")) === "0" && (await box.getAttribute("role")) === "region");
+  check("no page errors (long list)", errors.length === 0, errors.join(" | "));
 }
 
 // ---- Phone ----
@@ -248,6 +293,11 @@ check("no page errors", errors.length === 0, errors.join(" | "));
   t.habit_skips = [{ user_id: USER, date: "2026-12-27", missed: ["Gym", "Read"], reason: "" }];
   const { page, errors } = await open(t, { viewport: { width: 390, height: 844 } });
   check("on the phone: the streaks show", (await strip(page)).length === 2);
+  check("as a strip at the top, not the card", (await page.locator(".habit-card").count()) === 0);
+  await page.getByRole("button", { name: "Open this day →" }).click(); await page.waitForTimeout(500);
+  await page.getByRole("tab", { name: "Tasks" }).click(); await page.waitForTimeout(300);
+  check("the day sheet's to-do list scrolls with the sheet, not in a box of its own",
+    (await page.locator(".sheet .task-list").count()) === 1 && (await page.locator(".sheet .task-scroll").count()) === 0);
   const fits = await page.locator(".habit-strip").evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
   check("and fit the screen (the chips scroll inside)", fits);
   check("no page errors (phone)", errors.length === 0, errors.join(" | "));

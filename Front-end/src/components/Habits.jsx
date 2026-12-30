@@ -27,7 +27,39 @@ function afterMiss(h) {
   return "no streak yet";
 }
 
-// Home: each habit's streak and how today stands.
+// Home on wide screens: a card under AI suggestions, one row per habit with its streak, how today stands and its best.
+export function HabitCard({ habits, hasRepeating, className = "" }) {
+  if (!habits || (!habits.length && !hasRepeating)) return null;
+  const due = habits.filter((h) => h.due_today).length;
+  const done = habits.filter((h) => h.done_today).length;
+  return (
+    <Card title="Habit streaks" color="orange" icon={<Flame />} className={`habit-card ${className}`}
+      actions={due > 0 && <span className="count-badge" aria-label={`${done} of ${due} done today`}>{done}/{due}</span>}>
+      {habits.length ? (
+        <ul className="habit-list">
+          {habits.map((h) => {
+            const [state, look] = habitState(h);
+            return (
+              <li key={h.habit_id} className={`habit-row ${look}`} aria-label={`${h.name}: ${h.streak} in a row. ${state}.`}>
+                <span className="habit-count" aria-hidden="true"><Flame /> {h.streak}</span>
+                <span className="habit-row-text" aria-hidden="true">
+                  <strong>{h.name}</strong>
+                  <span>{state}</span>
+                </span>
+                {h.best > 0 && <span className="habit-best" title="Your longest streak">best {h.best}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="empty">No habits yet. Open a repeating event in the schedule and tap <strong>Make it a habit</strong>.</p>
+      )}
+      <p className="note">Done adds one. Miss once and it waits for you; miss twice in a row and it starts over.</p>
+    </Card>
+  );
+}
+
+// Home on the phone: each habit's streak and how today stands, in a strip that scrolls sideways.
 export function HabitStrip({ habits, hasRepeating, className = "" }) {
   if (!habits || (!habits.length && !hasRepeating)) return null;
   return (

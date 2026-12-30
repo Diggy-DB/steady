@@ -11,7 +11,7 @@ import ChatWidget from "../components/ChatWidget";
 import FocusTimer from "../components/FocusTimer";
 import PlanWeek from "../components/home/PlanWeek";
 import { GoalStrip } from "../components/Goals";
-import { HabitStrip } from "../components/Habits";
+import { HabitCard, HabitStrip } from "../components/Habits";
 import { ai } from "../lib/ai";
 import { dateString, loadEventFocus, loadFocusTotals } from "../lib/data";
 import { suggestionDay } from "../lib/suggestions";
@@ -121,12 +121,8 @@ function Home({
       <button type="button" className="btn surface" onClick={onDismissBanner}>Later</button>
     </Box>
   );
-  const goalStrip = (
-    <>
-      <GoalStrip rows={goals} today={today} onOpen={onOpenGoals} className="slam slam-1" />
-      <HabitStrip habits={habits} hasRepeating={data.events.some((e) => e.repeats)} className="slam slam-1" />
-    </>
-  );
+  const goalStrip = <GoalStrip rows={goals} today={today} onOpen={onOpenGoals} className="slam slam-1" />;
+  const hasRepeating = data.events.some((e) => e.repeats);
 
   // ---- Phone ----
   if (phone) {
@@ -142,6 +138,7 @@ function Home({
         {error && <Alert>{error}</Alert>}
         {banner}
         {goalStrip}
+        <HabitStrip habits={habits} hasRepeating={hasRepeating} className="slam slam-1" />
         <OverviewHero compact firstName={profile?.first_name} overview={overview} error={overviewError} busy={overviewBusy}
           onRefresh={onRefreshOverview} onAsk={ask} />
         {calendar}
@@ -189,23 +186,26 @@ function Home({
       </div>
 
       <div className="day-cols">
-        <Card title="AI suggestions" color="purple" icon={<Sparkle />} className="slam slam-3"
-          actions={<span className="count-badge" aria-label={`${waiting} waiting`}>{waiting}</span>}>
-          <p className="note"><Lock /> Nothing changes until you accept.</p>
-          <PlanWeek onPlanned={planned} />
-          {list.length === 0 ? (
-            <p className="empty">No suggestions right now. Ask Steady in the chat to plan something.</p>
-          ) : (
-            <ul className="sugg-list">
-              {visible.map((s) => <SuggestionCard key={s.suggestion_id} suggestion={s} events={data.events} onAnswer={answer} />)}
-            </ul>
-          )}
-          {list.length > SHOWN && (
-            <button type="button" className="btn surface" onClick={() => setShowAll((v) => !v)}>
-              {showAll ? "Show fewer" : `Show all ${list.length}`}
-            </button>
-          )}
-        </Card>
+        <div className="stack">
+          <Card title="AI suggestions" color="purple" icon={<Sparkle />} className="slam slam-3"
+            actions={<span className="count-badge" aria-label={`${waiting} waiting`}>{waiting}</span>}>
+            <p className="note"><Lock /> Nothing changes until you accept.</p>
+            <PlanWeek onPlanned={planned} />
+            {list.length === 0 ? (
+              <p className="empty">No suggestions right now. Ask Steady in the chat to plan something.</p>
+            ) : (
+              <ul className="sugg-list">
+                {visible.map((s) => <SuggestionCard key={s.suggestion_id} suggestion={s} events={data.events} onAnswer={answer} />)}
+              </ul>
+            )}
+            {list.length > SHOWN && (
+              <button type="button" className="btn surface" onClick={() => setShowAll((v) => !v)}>
+                {showAll ? "Show fewer" : `Show all ${list.length}`}
+              </button>
+            )}
+          </Card>
+          <HabitCard habits={habits} hasRepeating={hasRepeating} className="slam slam-4" />
+        </div>
 
         <Card title="Schedule" color="blue" className="slam slam-4"
           actions={<button type="button" className="btn small surface" onClick={() => setAddingEvent(true)}><Plus width={16} height={16} /> Event</button>}>
@@ -218,7 +218,7 @@ function Home({
           <Card title="Tasks" color="green" className="slam slam-5"
             actions={<button type="button" className="btn small surface" onClick={() => setAddingTask(true)}><Plus width={16} height={16} /> Task</button>}>
             <TaskList date={selectedDate} tasks={data.tasks} events={data.events} checks={data.checks} adding={addingTask}
-              setAdding={setAddingTask} {...taskHandlers} />
+              setAdding={setAddingTask} scroll {...taskHandlers} />
           </Card>
           <Box className="with-header journal-card slam slam-5" aria-labelledby="journal-title">
             <div className="card-header">
