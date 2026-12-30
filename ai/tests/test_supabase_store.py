@@ -58,11 +58,16 @@ class FakeSupabase:
     def __init__(self):
         self.tables = database_tables()
         self.requests: list[httpx.Request] = []
+        self.functions: dict[str, list[dict]] = {}  # /rpc/<name>: what it returns (none: not there yet, 404)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         assert request.headers["authorization"] == f"Bearer {TOKEN}"
         table = request.url.path.rsplit("/", 1)[-1]
+        if "/rpc/" in request.url.path:
+            if table not in self.functions:
+                return httpx.Response(404, json={"code": "PGRST202", "message": f"Could not find the function public.{table}"})
+            return httpx.Response(200, json=self.functions[table])
         if table not in self.tables:  # like the real API before a table's migration is applied
             return httpx.Response(404, json={"code": "PGRST205", "message": f"Could not find the table 'public.{table}'"})
         if request.method == "POST":
@@ -295,3 +300,22 @@ def test_other_errors_still_count(fake):
     s = SupabaseStore("https://example.supabase.co", "anon-key", TOKEN, transport=httpx.MockTransport(broken))
     with pytest.raises(httpx.HTTPStatusError):
         s.goals("user-1")
+
+
+def test_habits_skips_and_done_events_are_read_with_the_users_token(fake):
+    fake.functions["habit_streaks"] = [{"habit_id": 1, "event_id": 4, "name": "Gym", "streak": 5, "best": 9, "misses": 0}]
+    fake.tables["habit_skips"] = [
+        {"user_id": "user-1", "date": "2026-10-04", "missed": ["Gym"], "reason": "Stayed late at the lab"},
+        {"user_id": "user-1", "date": "2026-09-20", "missed": ["Gym"], "reason": "Too early"}]
+    fake.tables["event_checks"] = [{"user_id": "user-1", "event_id": 1, "date": "2026-10-05", "status": "COMPLETED"}]
+    s = store(fake)
+    assert s.habit_streaks("user-1", date(2026, 10, 6))[0]["streak"] == 5
+    call = next(r for r in fake.requests if r.url.path.endswith("/rpc/habit_streaks"))
+    assert call.method == "POST" and json.loads(call.content) == {"p_today": "2026-10-06"}  # the database counts, on their today
+    assert [k["reason"] for k in s.habit_skips("user-1", date(2026, 9, 28), date(2026, 10, 5))] == ["Stayed late at the lab"]
+    assert s.event_checks("user-1", date(2026, 10, 5), date(2026, 10, 5))[0]["status"] == "COMPLETED"
+
+
+def test_before_the_habits_migration_there_are_no_habits(fake):
+    s = store(fake)  # no habit_streaks function, no habit_skips table: the API answers 404
+    assert s.habit_streaks("user-1", date(2026, 10, 6)) == [] and s.habit_skips("user-1", date(2026, 10, 1), date(2026, 10, 5)) == []

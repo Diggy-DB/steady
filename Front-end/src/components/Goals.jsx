@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Box, Field } from "./ui";
+import { Box } from "./ui";
 import Modal from "./ui/Modal";
 import { Check, Pencil, Target } from "./ui/icons";
+import { VoiceField, useVoiceBusy } from "./Dictation";
 import { COLOR, HORIZONS, LABEL, currentGoals, newPeriods, periodName, question } from "../lib/goals";
 
 // Goals: one for this week, month and year, and one for the next 15 years. The dialog opens every time the app is
@@ -19,6 +20,7 @@ export function GoalsDialog({ rows, today, onSave, onClose }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [opened, setOpened] = useState(null); // the goal just opened for changing: its box takes the focus
+  const [listening, track] = useVoiceBusy(); // Save waits for spoken words
   const form = useRef(null);
   const changed = HORIZONS.filter((h) => editing.has(h) && drafts[h].trim() !== (goals[h].current?.goal ?? ""));
 
@@ -34,6 +36,7 @@ export function GoalsDialog({ rows, today, onSave, onClose }) {
 
   async function finish(e) {
     e.preventDefault();
+    if (listening) return;
     setSaving(true);
     setError("");
     try {
@@ -75,8 +78,8 @@ export function GoalsDialog({ rows, today, onSave, onClose }) {
                   )}
                 </div>
                 {open ? (
-                  <Field id={`goal-${h}`} as="textarea" rows={2} maxLength={1000} label={question(h, today)} value={drafts[h]} autoFocus={opened === h}
-                    onChange={(e) => setDrafts((d) => ({ ...d, [h]: e.target.value }))}
+                  <VoiceField id={`goal-${h}`} rows={2} maxLength={1000} label={question(h, today)} value={drafts[h]} autoFocus={opened === h}
+                    onValue={(v) => setDrafts((d) => ({ ...d, [h]: v }))} onActive={track(h)}
                     placeholder={h === "FIFTEEN_YEARS" ? "e.g. Leading a team that builds tools for students" : "Something you can finish or feel"}
                     hint={!g.current && g.previous ? `Your last one (${periodName(h, g.previous.starts_on)}): ${g.previous.goal}` : undefined} />
                 ) : (
@@ -88,7 +91,7 @@ export function GoalsDialog({ rows, today, onSave, onClose }) {
         </ol>
         {error && <p className="alert" role="alert">{error}</p>}
         <div className="btn-row">
-          <button type="submit" className="btn big" disabled={saving}>
+          <button type="submit" className="btn big" disabled={saving || listening}>
             <Check width={20} height={20} />
             {saving ? "Saving…" : changed.length ? "Save my goals" : none ? "Later" : "I've read my goals"}
           </button>

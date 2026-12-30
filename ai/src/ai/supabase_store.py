@@ -177,6 +177,23 @@ class SupabaseStore:
         """The latest goals, newest first: plenty for this week's, month's, year's and the 15-year one."""
         return self._get_newer("goals", [("user_id", f"eq.{user_id}"), ("order", "starts_on.desc"), ("limit", "40")])
 
+    def event_checks(self, user_id: str, first_day: date, last_day: date) -> list[dict]:
+        return self._get_newer("event_checks", [("user_id", f"eq.{user_id}"), ("date", f"gte.{first_day.isoformat()}"),
+                                                ("date", f"lte.{last_day.isoformat()}")])
+
+    def habit_streaks(self, user_id: str, today: date) -> list[dict]:
+        """The user's habits and streaks, worked out by the database (habit_streaks(): the same numbers the app shows).
+        Before the habits migration the function isn't there (404): no habits."""
+        response = self.client.post("/rpc/habit_streaks", json={"p_today": today.isoformat()})
+        if response.status_code == 404:
+            return []
+        response.raise_for_status()
+        return response.json()
+
+    def habit_skips(self, user_id: str, first_day: date, last_day: date) -> list[dict]:
+        return self._get_newer("habit_skips", [("user_id", f"eq.{user_id}"), ("date", f"gte.{first_day.isoformat()}"),
+                                               ("date", f"lte.{last_day.isoformat()}"), ("order", "date.asc")])
+
     # ---- Imported calendars (calendar_import.py): rows the sync owns, tagged with import_id ----
 
     def calendar_imports(self, user_id: str) -> list[dict]:

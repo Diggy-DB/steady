@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const site = join(here, ".site");
-const SUITES = ["chat-history", "chat-extras", "edit-events", "phase3", "yourdata", "reminders", "sw", "groups", "todo-events", "repeat-events", "reflect-goals", "journal-voice"];
+const SUITES = ["chat-history", "chat-extras", "edit-events", "phase3", "yourdata", "reminders", "sw", "groups", "todo-events", "repeat-events", "reflect-goals", "journal-voice", "habits"];
 
 const build = spawnSync("npx", ["vite", "build", "--outDir", site, "--emptyOutDir"], {
   cwd: join(here, ".."), stdio: "inherit",

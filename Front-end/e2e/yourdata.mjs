@@ -64,7 +64,7 @@ async function setup(tables, aiOk = true) {
   const { page } = await setup(tables, false);
   await page.goto(SITE + "#/settings"); await page.waitForTimeout(1500);
   await page.fill("#confirm-delete", "DELETE"); await page.click("button:has-text('Delete my account')"); await page.waitForTimeout(800);
-  check("if the AI server can't forget, nothing is deleted and it says why", !(tables.__rpc || []).length
+  check("if the AI server can't forget, nothing is deleted and it says why", !(tables.__rpc || []).includes("delete_my_account")
     && await page.getByText("couldn't forget what it remembers about you").isVisible());
 }
 console.log(results.join("\n")); console.log(failures ? `\n${failures} failed` : "\nAll checks passed");

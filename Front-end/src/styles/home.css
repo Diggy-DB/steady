@@ -121,6 +121,10 @@
 .dictation-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .dictation-status { display: inline-flex; align-items: center; gap: 8px; font-family: var(--mono); font-weight: 700; font-size: 14px; }
 .dictation .hint { margin: 0; }
+/* A box in a dialog you can also speak into (VoiceField): its Speak sits right under it */
+.voice-field { display: flex; flex-direction: column; gap: 6px; }
+.dictation.compact .dictation-row { gap: 6px 10px; }
+.dictation.compact .dictation-status { font-size: 13px; }
 
 .empty { font-weight: 700; color: var(--ink2); }
 

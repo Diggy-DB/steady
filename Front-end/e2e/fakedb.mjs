@@ -6,10 +6,10 @@ export function fakeSupabase(page, tables, { user, profile, rpc = {} }) {
   const idCol = { chat_conversations: "conversation_id", chat_messages: "message_id", ai_suggestions: "suggestion_id",
     calendar_events: "event_id", tasks: "task_id", journals: "journal_id", weekly_goals: "goal_id", ai_feedback: "feedback_id",
     focus_sessions: "session_id", calendar_imports: "import_id", study_groups: "group_id", group_sessions: "session_id",
-    reflections: "reflection_id", goals: "goal_id" };
+    reflections: "reflection_id", goals: "goal_id", habits: "habit_id" };
   // Tables from the newest migration: a test that doesn't list them gets the API's "no such table" (404), like the live
   // site before the migration is applied.
-  const NEWER = ["reflections", "goals"];
+  const NEWER = ["reflections", "goals", "habits", "habit_skips"];
   const log = [];
   const match = (row, col, cond) => {
     const [op, ...rest] = cond.split("."); const val = rest.join(".");

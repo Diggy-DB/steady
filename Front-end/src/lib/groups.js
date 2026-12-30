@@ -43,6 +43,17 @@ export async function loadGroup(groupId) {
   return { members: check(members), sessions: check(sessions), going: check(going) ?? [] };
 }
 
+// The group's streak race: every member's shared habits, longest streak first ({ user_id, display_name, name, streak,
+// best, done_today }). null before the habits migration (no such function): then there's no race to show.
+export async function loadStreakRace(groupId) {
+  const { data, error } = await supabase.rpc("group_streaks", { p_group_id: groupId });
+  if (error) {
+    if (/could not find the function|does not exist|PGRST202/i.test(`${error.code} ${error.message}`)) return null;
+    throw new Error(error.message);
+  }
+  return Array.isArray(data) ? data : null;
+}
+
 export async function createGroup(name) {
   return check(await supabase.rpc("create_group", { p_name: name }));
 }

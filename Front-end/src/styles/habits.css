@@ -1,0 +1,75 @@
+/* Habits: the streak chips on Home, the habit box in a repeating event's dialog, yesterday's skipped habits, and a
+   study group's streak race. The flame number is the motif: mono, black, with the flame beside it. */
+
+.habit-count { display: inline-flex; align-items: center; gap: 2px; font-family: var(--mono); font-weight: 700; font-size: 15px;
+  flex: none; }
+.habit-count svg { width: 18px; height: 18px; }
+
+/* ---- Home: one chip per habit ---- */
+.habit-strip { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+.habit-chips { list-style: none; margin: 0; padding: 2px 4px 4px 2px; flex: 1; min-width: 0; display: flex; gap: 10px; overflow-x: auto; }
+.habit-chip { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 8px; border: 2.5px solid var(--line);
+  border-radius: 10px; background: var(--surface); box-shadow: 3px 3px 0 var(--sh); animation: popin .45s var(--pop) backwards; }
+.habit-chip:nth-child(2) { animation-delay: .06s; }
+.habit-chip:nth-child(3) { animation-delay: .12s; }
+.habit-chip .habit-count { font-size: 20px; }
+.habit-chip-text { display: flex; flex-direction: column; line-height: 1.15; }
+.habit-chip-text strong { font-weight: 900; font-size: 15px; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.habit-chip-text span { font-size: 12px; font-weight: 800; }
+.habit-chip.done { background: var(--green); color: var(--on); }
+.habit-chip.risk { background: var(--orange); color: var(--on); }
+.habit-chip.due { background: var(--yellow); color: var(--on); }
+.habit-chip.rest .habit-chip-text span { color: var(--muted); }
+
+/* ---- The to-do list: a habit's row shows its streak ---- */
+.habit-tag { font-family: var(--mono); letter-spacing: 0; gap: 2px; }
+
+/* ---- A repeating event's dialog ---- */
+.habit-box { border: 3px dashed var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  align-items: flex-start; }
+.habit-box.on { border-style: solid; background: var(--orange); color: var(--on); box-shadow: 3px 3px 0 var(--sh); }
+.habit-box-text { font-weight: 600; }
+.habit-box-text strong { font-weight: 900; }
+.habit-big { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 16px; }
+.habit-big svg { width: 28px; height: 28px; }
+.habit-big strong { font-family: var(--mono); font-size: 34px; line-height: 1; }
+.habit-big .mono { margin-left: 6px; font-size: 13px; border: 2px solid var(--line); border-radius: 999px; padding: 2px 8px;
+  background: var(--surface); color: var(--ink); }
+
+/* ---- Yesterday's skipped habits ---- */
+.missed-form { display: flex; flex-direction: column; gap: 14px; }
+.missed-form textarea.inp { height: 96px; }
+.missed-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.missed-list li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 2.5px solid var(--line);
+  border-radius: 10px; background: var(--surface); }
+.missed-list strong { font-weight: 900; }
+.missed-after { font-size: 13px; font-weight: 700; color: var(--muted); }
+
+/* ---- A study group's streak race ---- */
+.race-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.race-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 2.5px solid var(--line); border-radius: 10px;
+  background: var(--surface); animation: popin .45s var(--pop) backwards; }
+.race-row:nth-child(2) { animation-delay: .06s; }
+.race-row:nth-child(3) { animation-delay: .12s; }
+.race-row.me { box-shadow: 3px 3px 0 var(--sh); }
+.race-rank { width: 34px; height: 34px; flex: none; display: grid; place-items: center; border: 2.5px solid var(--line); border-radius: 50%;
+  font-family: var(--mono); font-weight: 700; font-size: 16px; background: var(--surface); color: var(--ink); }
+.race-rank.place-1 { background: var(--yellow); color: var(--on); transform: rotate(-8deg); }
+.race-rank.place-2 { background: var(--blue); color: var(--on); }
+.race-rank.place-3 { background: var(--pink); color: var(--on); }
+.race-who { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
+.race-who strong { font-weight: 900; font-size: 16px; }
+.race-habit { width: 100%; font-weight: 700; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.race-side { display: flex; align-items: center; gap: 8px; flex: none; }
+.race-streak { display: inline-flex; align-items: center; gap: 2px; font-family: var(--mono); font-weight: 700; font-size: 24px; }
+.race-streak svg { width: 22px; height: 22px; }
+.race-mine { display: flex; flex-direction: column; gap: 8px; border-top: 3px solid var(--line); padding-top: 12px; }
+.race-mine h3 { font-size: 13px; font-weight: 900; text-transform: uppercase; letter-spacing: .04em; }
+.race-mine-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.race-mine-list li { display: flex; align-items: center; gap: 10px; }
+.race-mine-list strong { flex: 1; min-width: 0; font-weight: 800; overflow-wrap: anywhere; }
+
+@media (max-width: 767px) {
+  .race-streak { font-size: 20px; }
+  .race-side .status-chip { display: none; }
+}

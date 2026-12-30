@@ -58,7 +58,7 @@ const { page, errors } = await open(tables);
     (await texts(dialog.locator(".goal-when"))).join(" | "));
   check("the goals already set are there to read", (await texts(dialog.locator(".goal-text"))).join(" | ")
     === "Lead a team that builds tools for students | Land a summer internship | Rest and read three books");
-  const week = dialog.getByLabel("What's your goal for this week?");
+  const week = dialog.getByLabel("What's your goal for this week?", { exact: true });
   check("it starts in the new week's goal", await week.evaluate((el) => el === document.activeElement));
   check("with last week's goal as a reminder", (await dialog.locator(".goal-card").nth(3).innerText()).includes("Your last one (Dec 21 – 27): Finish two internship applications"));
   check("nothing typed yet: the button says you've read them", (await dialog.locator('button[type="submit"]').innerText()).trim() === "I've read my goals");
@@ -76,7 +76,7 @@ const { page, errors } = await open(tables);
   const all = page.getByRole("dialog", { name: "Your goals" });
   check("All goals opens them again", await all.isVisible() && (await all.locator(".goal-text").count()) === 4);
   await all.getByRole("button", { name: "Change your goal for this month" }).click();
-  const month = all.getByLabel("What's your goal for December?");
+  const month = all.getByLabel("What's your goal for December?", { exact: true });
   check("a goal can be changed", (await month.inputValue()) === "Rest and read three books" && await month.evaluate((el) => el === document.activeElement),
     `${await month.inputValue()} | focused: ${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)}`);
   await month.fill("Rest, and read three books");
@@ -107,14 +107,14 @@ const { page, errors } = await open(tables);
   await task.click(); await page.waitForTimeout(400);
   const ask = page.getByRole("dialog", { name: "Nice work!" });
   check("marking a task Done asks the three questions", await ask.isVisible() && (await ask.locator(".reflect-item").innerText()).includes("Read chapter 4")
-    && await ask.getByLabel("What did you enjoy from this?").isVisible() && await ask.getByLabel("What did you learn from this?").isVisible()
-    && await ask.getByLabel("How will this help your future goal?").isVisible());
+    && await ask.getByLabel("What did you enjoy from this?", { exact: true }).isVisible() && await ask.getByLabel("What did you learn from this?", { exact: true }).isVisible()
+    && await ask.getByLabel("How will this help your future goal?", { exact: true }).isVisible());
   check("the task is Done already", tables.tasks[0].status === "COMPLETED");
   check("the goals it could help with are under the third question", (await ask.innerText()).includes("this week: “Plan January and rest”")
     && (await ask.innerText()).includes("in 15 years: “Lead a team that builds tools for students”"));
-  await ask.getByLabel("What did you enjoy from this?").fill("The plot twist in chapter 4");
-  await ask.getByLabel("What did you learn from this?").fill("How foreshadowing works");
-  await ask.getByLabel("How will this help your future goal?").fill("Better essays this semester");
+  await ask.getByLabel("What did you enjoy from this?", { exact: true }).fill("The plot twist in chapter 4");
+  await ask.getByLabel("What did you learn from this?", { exact: true }).fill("How foreshadowing works");
+  await ask.getByLabel("How will this help your future goal?", { exact: true }).fill("Better essays this semester");
   await ask.getByRole("button", { name: "Save reflection" }).click(); await page.waitForTimeout(600);
   const r = tables.reflections[0];
   check("the answers are saved with the task and its day", tables.reflections.length === 1 && String(r.task_id) === "5" && !("event_id" in r)
@@ -123,8 +123,8 @@ const { page, errors } = await open(tables);
   check("the row shows what they enjoyed", (await taskRow.innerText()).includes("Enjoyed: The plot twist in chapter 4"));
   await taskRow.getByRole("button", { name: "Your reflection on Read chapter 4" }).click(); await page.waitForTimeout(300);
   const mine = page.getByRole("dialog", { name: "Your reflection" });
-  check("its 💡 opens the answers", (await mine.getByLabel("What did you learn from this?").inputValue()) === "How foreshadowing works");
-  await mine.getByLabel("What did you learn from this?").fill("How foreshadowing sets up a twist");
+  check("its 💡 opens the answers", (await mine.getByLabel("What did you learn from this?", { exact: true }).inputValue()) === "How foreshadowing works");
+  await mine.getByLabel("What did you learn from this?", { exact: true }).fill("How foreshadowing sets up a twist");
   await mine.getByRole("button", { name: "Save", exact: true }).click(); await page.waitForTimeout(600);
   check("and changes them in the same row", tables.reflections.length === 1 && tables.reflections[0].learned === "How foreshadowing sets up a twist");
 
@@ -138,13 +138,13 @@ const { page, errors } = await open(tables);
   check("Skip saves nothing", tables.reflections.length === 1 && (await page.getByRole("dialog").count()) === 0);
   const lunchRow = rows.filter({ hasText: "Cook lunch" });
   await lunchRow.getByRole("button", { name: "Reflect on Cook lunch" }).click(); await page.waitForTimeout(300);
-  await page.getByLabel("What did you enjoy from this?").fill("Trying a new recipe");
+  await page.getByLabel("What did you enjoy from this?", { exact: true }).fill("Trying a new recipe");
   await page.getByRole("button", { name: "Save reflection" }).click(); await page.waitForTimeout(600);
   const ev = tables.reflections.find((x) => String(x.event_id) === "1");
   check("a skipped one can be answered later from its 💡, saved with the event and the day", ev?.date === "2026-12-28" && ev.enjoyed === "Trying a new recipe"
     && ev.learned === "" && !("task_id" in ev), JSON.stringify(ev));
   await lunchRow.getByRole("button", { name: "Your reflection on Cook lunch" }).click(); await page.waitForTimeout(300);
-  await page.getByLabel("What did you enjoy from this?").fill("");
+  await page.getByLabel("What did you enjoy from this?", { exact: true }).fill("");
   await page.getByRole("button", { name: "Save", exact: true }).click(); await page.waitForTimeout(600);
   check("emptying every answer deletes it", tables.reflections.length === 1 && await lunchRow.getByRole("button", { name: "Reflect on Cook lunch" }).isVisible());
   check("no page errors", errors.length === 0, errors.join("; "));
@@ -158,11 +158,11 @@ const { page, errors } = await open(tables);
   const dialog = p.getByRole("dialog", { name: "Happy new year!" });
   check("on Jan 1 it greets the new year", await dialog.isVisible());
   check("and asks for the year's and the month's goals", (await dialog.locator("textarea").count()) === 2
-    && await dialog.getByLabel("What's your goal for 2027?").isVisible() && await dialog.getByLabel("What's your goal for January?").isVisible());
+    && await dialog.getByLabel("What's your goal for 2027?", { exact: true }).isVisible() && await dialog.getByLabel("What's your goal for January?", { exact: true }).isVisible());
   check("saying what they're for", (await dialog.locator(".lede").innerText()).includes("Set your goal for 2027 and January"));
   check("with last year's as a reminder", (await dialog.locator(".goal-card").nth(1).innerText()).includes("Your last one (2026): Land a summer internship"));
   check("this week's goal still counts (the week began Monday)", (await texts(dialog.locator(".goal-text"))).includes("Plan January and rest"));
-  await dialog.getByLabel("What's your goal for 2027?").fill("Get the internship and do great at it");
+  await dialog.getByLabel("What's your goal for 2027?", { exact: true }).fill("Get the internship and do great at it");
   await dialog.getByRole("button", { name: "Save my goals" }).click(); await p.waitForTimeout(600);
   check("only what was typed is saved (January waits for next time)", t.goals.some((g) => g.horizon === "YEAR" && g.starts_on === "2027-01-01"
     && g.goal === "Get the internship and do great at it") && !t.goals.some((g) => g.horizon === "MONTH" && g.starts_on === "2027-01-01"));
@@ -175,7 +175,7 @@ const { page, errors } = await open(tables);
   const { page: p } = await open(t);
   const dialog = p.getByRole("dialog", { name: "Set your goals" });
   check("a new account is asked for all four", await dialog.isVisible() && (await dialog.locator("textarea").count()) === 4
-    && await dialog.getByLabel("Where do you want to be in 15 years?").isVisible());
+    && await dialog.getByLabel("Where do you want to be in 15 years?", { exact: true }).isVisible());
   check("and can come back to it later", (await dialog.locator('button[type="submit"]').innerText()).trim() === "Later");
   await dialog.locator('button[type="submit"]').click(); await p.waitForTimeout(300);
   check("Home then invites them to set goals", (await p.locator(".goal-strip").innerText()).includes("Set your goals") && t.goals.length === 0);
@@ -208,7 +208,7 @@ const { page, errors } = await open(tables);
   await task.click(); await p.waitForTimeout(300); await task.click(); await p.waitForTimeout(400);
   const ask = p.getByRole("dialog", { name: "Nice work!" });
   check("on a phone, the questions open over the day", await ask.isVisible());
-  await ask.getByLabel("What did you enjoy from this?").fill("Reading on the bus");
+  await ask.getByLabel("What did you enjoy from this?", { exact: true }).fill("Reading on the bus");
   await ask.getByRole("button", { name: "Save reflection" }).click(); await p.waitForTimeout(600);
   check("and are saved", t.reflections.length === 1 && t.reflections[0].enjoyed === "Reading on the bus");
   check("no page errors (phone)", e.length === 0, e.join("; "));

@@ -81,8 +81,9 @@ const REMINDERS = process.argv.length > 10 ? ["push_subscriptions", "reminder_se
 const GROUPS = process.argv.length > 11 ? ["group_members", "group_sessions", "study_groups"] : [];
 const CHECKS = process.argv.length > 12 ? ["event_checks"] : [];
 const REFLECT = process.argv.length > 14 ? ["goals", "reflections"] : [];
+const HABITS = process.argv.length > 15 ? ["habit_skips", "habits"] : [];
 const planned = process.argv.length > 9
-  ? [...REMINDERS, ...GROUPS, ...CHECKS, ...REFLECT, "activity_log", "ai_suggestions", "calendar_events", "calendar_feeds", "calendar_imports", "daily_overviews",
+  ? [...REMINDERS, ...GROUPS, ...CHECKS, ...REFLECT, ...HABITS, "activity_log", "ai_suggestions", "calendar_events", "calendar_feeds", "calendar_imports", "daily_overviews",
      "journals", "tasks", "users", ...DEC3].sort().join(", ")
   : process.argv.length > 8  // the seventh migration adds calendar_imports
   ? "activity_log, ai_suggestions, calendar_events, calendar_feeds, calendar_imports, daily_overviews, journals, tasks, users"
@@ -738,6 +739,118 @@ if (process.argv.length > 14) {
   await as(db, R, `select public.delete_my_account()`);
   check("deleting the account deletes its goals and reflections", (await db.query(`select
     (select count(*) from public.goals where user_id = '${R}') + (select count(*) from public.reflections where user_id = '${R}') as n`)).rows[0].n == 0);
+}
+
+// ---- Habits (Dec 30): streaks counted from Done ticks, forgiven once, reset after two misses in a row ----
+if (process.argv.length > 15) {
+  const H = "bbbbbbbb-0000-0000-0000-000000000001", J = "bbbbbbbb-0000-0000-0000-000000000002", K = "bbbbbbbb-0000-0000-0000-000000000003";
+  await db.exec(`set role supabase_auth_admin`);
+  await db.exec(`insert into auth.users (id, email, raw_user_meta_data) values
+    ('${H}', 'h@example.com', '{"first_name": "Hana", "last_name": "Lee"}'), ('${J}', 'j@example.com', '{"first_name": "Jo"}'),
+    ('${K}', 'k@example.com', '{"first_name": "Kai"}')`);
+  await db.exec(`reset role`);
+  await db.exec(`update public.users set timezone = 'UTC' where user_id in ('${H}', '${J}', '${K}')`);  // their today = T
+  const T = (await db.query(`select (now() at time zone 'UTC')::date::text as d`)).rows[0].d;
+  const day = (n) => { const d = new Date(`${T}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const ymd = (n) => day(n).replaceAll("-", "");
+  const event = async (user, name, first, rule) => (await as(db, user, `insert into public.calendar_events
+    (name, start_date, start_time, end_date, end_time, recurrence_rule) values ($1, $2, '07:00', $2, '08:00', $3) returning event_id`,
+    [name, first, rule])).rows[0].event_id;
+  const tick = (user, id, n, status = "COMPLETED") => as(db, user,
+    `insert into public.event_checks (event_id, date, status) values ($1, $2, $3)
+     on conflict (user_id, event_id, date) do update set status = excluded.status`, [id, day(n), status]);
+  // A habit started n days ago (as the database itself: the app can't back-date one)
+  const startedAgo = async (user, id, n) => (await db.query(`insert into public.habits (user_id, event_id, started_on, created_at)
+    values ($1, $2, $3, now() - make_interval(days => $4)) returning habit_id`, [user, id, day(-n), n])).rows[0].habit_id;
+  const streaks = async (user, n = 0) => Object.fromEntries((await as(db, user,
+    `select * from public.habit_streaks($1)`, [day(n)])).rows.map((r) => [r.name, r]));
+
+  // Gym, every day since T-12; a habit since T-10. Done T-10, T-9, T-8 (3); missed T-7 (forgiven); done T-6, T-5 (5);
+  // missed T-4 and T-3 (back to 0); done T-2, T-1 (2); today not yet.
+  const gym = await event(H, "Gym", day(-12), "FREQ=DAILY");
+  for (const n of [-12, -11, -10, -9, -8, -6, -5, -2, -1]) await tick(H, gym, n);
+  const gymHabit = await startedAgo(H, gym, 10);
+  let g = (await streaks(H)).Gym;
+  check("a habit's streak counts the times it was done in a row", g?.streak === 2, JSON.stringify(g));
+  check("its best streak is kept (one miss forgiven, then two in a row started it over)", g?.best === 5);
+  check("ticks from before it became a habit don't count", g?.best === 5 && g.started_on.toISOString?.().slice(0, 10) !== day(-12));
+  check("today: due, not done yet, and not a miss", g.due_today && !g.done_today && g.misses === 0 && !g.missed_yesterday);
+  await tick(H, gym, 0);
+  g = (await streaks(H)).Gym;
+  check("done today: +1", g.streak === 3 && g.done_today && g.last_done.toISOString().slice(0, 10) === T);
+  g = (await streaks(H, 2)).Gym;
+  check("missing once keeps the streak (and says yesterday was missed)", g.streak === 3 && g.misses === 1 && g.missed_yesterday);
+  g = (await streaks(H, 3)).Gym;
+  check("missing twice in a row starts it over at 0", g.streak === 0 && g.best === 5 && g.misses === 2 && g.missed_yesterday);
+  await tick(H, gym, -1, "IN_PROGRESS");
+  check("Doing isn't Done: it counts as a miss (3 becomes 1, forgiven, then today's 2)", (await streaks(H)).Gym.streak === 2);
+  await tick(H, gym, -1);
+
+  // Read, every week on today's weekday, since T-14: done T-14, missed T-7; the days in between aren't misses.
+  const read = await event(H, "Read", day(-14), `FREQ=WEEKLY;BYDAY=${["SU", "MO", "TU", "WE", "TH", "FR", "SA"][new Date(`${T}T12:00:00Z`).getUTCDay()]}`);
+  await tick(H, read, -14);
+  await startedAgo(H, read, 14);
+  const r = (await streaks(H)).Read;
+  check("a weekly habit counts only its own days", r?.streak === 1 && r.misses === 1 && r.due_today && !r.missed_yesterday, JSON.stringify(r));
+  // Stretch, every day, with yesterday off (X-SKIP): a day off isn't a miss.
+  const stretch = await event(H, "Stretch", day(-3), `FREQ=DAILY;X-SKIP=${ymd(-1)}`);
+  await tick(H, stretch, -3); await tick(H, stretch, -2);
+  await startedAgo(H, stretch, 3);
+  const st = (await streaks(H)).Stretch;
+  check("a day off in the repeat rule isn't a miss", st?.streak === 2 && st.misses === 0 && !st.missed_yesterday, JSON.stringify(st));
+
+  // Making one, as the app does
+  const walk = await event(H, "Walk", day(-5), "FREQ=DAILY");
+  check("a repeating event can be made a habit from today",
+    !(await fails(as(db, H, `insert into public.habits (event_id, started_on) values ($1, $2)`, [walk, T]))));
+  check("one habit per event", await fails(as(db, H, `insert into public.habits (event_id, started_on) values ($1, $2)`, [walk, T])));
+  const swim = await event(H, "Swim", day(-5), "FREQ=DAILY");
+  check("no back-dating a habit's start", await fails(as(db, H, `insert into public.habits (event_id, started_on) values ($1, $2)`, [swim, day(-5)])));
+  check("its start can't be moved later either", await fails(as(db, H, `update public.habits set started_on = $1 where habit_id = $2`, [day(-9), gymHabit])));
+  check("sharing can be turned on", (await as(db, H, `update public.habits set shared = true where habit_id = $1`, [gymHabit])).affectedRows === 1);
+  check("habits are private", (await as(db, J, `select * from public.habits`)).rows.length === 0
+    && (await as(db, J, `select * from public.habit_streaks()`)).rows.length === 0);
+  const jRun = await event(J, "Run", day(-2), "FREQ=DAILY");
+  check("no habit on someone else's event", await fails(as(db, J, `insert into public.habits (event_id, started_on) values ($1, $2)`, [gym, T])));
+  check("no habit in someone else's name", await fails(as(db, J, `insert into public.habits (user_id, event_id, started_on) values ($1, $2, $3)`, [H, jRun, T])));
+  check("another user can't change one", (await as(db, J, `update public.habits set shared = false`)).affectedRows === 0);
+  check("left out, today is today in their time zone", (await as(db, H, `select streak from public.habit_streaks() where name = 'Gym'`)).rows[0]?.streak === 3);
+
+  // The streak race in a study group
+  const group = (await as(db, H, `select group_id from public.create_group('Gym buddies')`)).rows[0].group_id;
+  const code = (await db.query(`select invite_code from public.study_groups where group_id = $1`, [group])).rows[0].invite_code;
+  await as(db, J, `select public.join_group($1)`, [code]);
+  await as(db, J, `insert into public.event_checks (event_id, date) values ($1, $2), ($1, $3)`, [jRun, day(-1), T]);
+  await db.query(`insert into public.habits (user_id, event_id, started_on, created_at) values ($1, $2, $3, now() - interval '2 days')`, [J, jRun, day(-2)]);
+  let race = (await as(db, J, `select * from public.group_streaks($1)`, [group])).rows;
+  check("the race shows each member's shared habits, by name", race.length === 1 && race[0].display_name === "Hana L." && race[0].name === "Gym"
+    && race[0].streak === 3 && race[0].done_today, JSON.stringify(race));
+  check("and nothing else of their calendar", Object.keys(race[0]).sort().join() === "best,display_name,done_today,habit_id,name,streak,user_id");
+  await as(db, J, `update public.habits set shared = true`);
+  race = (await as(db, H, `select display_name, name, streak from public.group_streaks($1)`, [group])).rows;
+  check("longest streak first", race.map((x) => `${x.display_name} ${x.name} ${x.streak}`).join(" | ") === "Hana L. Gym 3 | Jo Run 2", JSON.stringify(race));
+  check("only members see a group's race", await fails(as(db, K, `select * from public.group_streaks($1)`, [group])));
+  await as(db, H, `update public.habits set shared = false where habit_id = $1`, [gymHabit]);
+  check("not shared any more: out of the race", (await as(db, J, `select name from public.group_streaks($1)`, [group])).rows.map((x) => x.name).join() === "Run");
+
+  // Why yesterday's habits were skipped: one answer a day
+  const skip = (user, d, missed, reason) => as(db, user, `insert into public.habit_skips (date, missed, reason) values ($1, $2, $3)`, [d, missed, reason]);
+  await skip(H, day(-1), ["Gym", "Read"], "Stayed late at the lab");
+  check("a reason for a day's skipped habits is saved", (await as(db, H, `select reason, missed from public.habit_skips`)).rows[0]?.missed.join() === "Gym,Read");
+  check("one per day", await fails(skip(H, day(-1), ["Gym"], "Again")));
+  check("not saying is fine (an empty reason)", !(await fails(skip(H, day(-2), ["Gym"], ""))));
+  check("reasons have a length limit", await fails(skip(H, day(-3), ["Gym"], "a".repeat(2001))));
+  check("reasons are private", (await as(db, J, `select * from public.habit_skips`)).rows.length === 0);
+  check("no reasons in someone else's name", await fails(as(db, J, `insert into public.habit_skips (user_id, date) values ($1, $2)`, [H, T])));
+  const anon = async (sql) => { const r = await fails(db.query(`set role anon; ${sql}`)); await db.exec(`reset role`); return r; };
+  check("signed-out visitors can't read habits or reasons, or ask for streaks", await anon(`select * from public.habits`)
+    && await anon(`select * from public.habit_skips`) && await anon(`select * from public.habit_streaks()`)
+    && await anon(`select * from public.group_streaks(${group})`));
+  await as(db, H, `delete from public.calendar_events where event_id = $1`, [walk]);
+  check("deleting the event ends its habit", (await as(db, H, `select count(*)::int as n from public.habits where event_id = $1`, [walk])).rows[0].n === 0);
+  await as(db, H, `select public.delete_my_account()`);
+  check("deleting the account deletes its habits and reasons", (await db.query(`select
+    (select count(*) from public.habits where user_id = '${H}') + (select count(*) from public.habit_skips where user_id = '${H}') as n`)).rows[0].n == 0);
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nAll checks passed");

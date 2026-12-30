@@ -101,6 +101,22 @@ class FixtureStore:
         """This user's goals for a week, month, year or 15 years ({"horizon", "starts_on", "goal"}), newest first."""
         return sorted((g for g in self.data.get("goals", []) if g["user_id"] == user_id), key=lambda g: g["starts_on"], reverse=True)
 
+    def event_checks(self, user_id: str, first_day: date, last_day: date) -> list[dict]:
+        """Events marked Doing or Done in the to-do list ({"event_id", "date", "status"}), on days between two days."""
+        return [c for c in self.data.get("event_checks", [])
+                if c["user_id"] == user_id and first_day.isoformat() <= c["date"] <= last_day.isoformat()]
+
+    def habit_streaks(self, user_id: str, today: date) -> list[dict]:
+        """This user's habits and their streaks, as the database's habit_streaks() works them out ({"name", "streak",
+        "best", "misses", "last_done", "due_today", "done_today", "missed_yesterday"}); the fixture has them ready."""
+        return [h for h in self.data.get("habit_streaks", []) if h["user_id"] == user_id]
+
+    def habit_skips(self, user_id: str, first_day: date, last_day: date) -> list[dict]:
+        """Why this user skipped their habits ({"date", "missed": names, "reason"}), on days between two days."""
+        return sorted((k for k in self.data.get("habit_skips", [])
+                       if k["user_id"] == user_id and first_day.isoformat() <= k["date"] <= last_day.isoformat()),
+                      key=lambda k: k["date"])
+
     def tasks(self, user_id: str, first_day: date, last_day: date) -> list[dict]:
         """This user's tasks due between two days (inclusive)."""
         return [

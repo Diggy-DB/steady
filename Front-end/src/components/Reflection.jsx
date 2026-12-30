@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Field } from "./ui";
 import Modal from "./ui/Modal";
 import { Check } from "./ui/icons";
 import { currentGoals } from "../lib/goals";
+import { VoiceField, useVoiceBusy } from "./Dictation";
 
 // Marking a to-do item Done (a task, or a calendar event on one day) asks three questions, so finishing something is
 // also a moment to notice what was good about it. Skipping is fine; a done item's 💡 asks again later. The daily
@@ -23,6 +23,7 @@ function ReflectionDialog({ item, existing = null, goals = null, onSave, onClose
   const [answers, setAnswers] = useState(() => Object.fromEntries(QUESTIONS.map(([k]) => [k, existing?.[k] ?? ""])));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [listening, track] = useVoiceBusy(); // Save waits for spoken words
 
   // The goals it could help with, under the third question.
   const current = goals ? currentGoals(goals, today()) : null;
@@ -31,6 +32,7 @@ function ReflectionDialog({ item, existing = null, goals = null, onSave, onClose
 
   async function save(e) {
     e.preventDefault();
+    if (listening) return;
     setSaving(true);
     setError("");
     try {
@@ -51,13 +53,13 @@ function ReflectionDialog({ item, existing = null, goals = null, onSave, onClose
           <span className="status-chip done">Done</span>
         </p>
         {QUESTIONS.map(([key, label, example]) => (
-          <Field key={key} as="textarea" rows={2} maxLength={2000} label={label} placeholder={example} value={answers[key]}
-            onChange={(e) => setAnswers((a) => ({ ...a, [key]: e.target.value }))}
+          <VoiceField key={key} rows={2} maxLength={2000} label={label} placeholder={example} value={answers[key]}
+            onValue={(v) => setAnswers((a) => ({ ...a, [key]: v }))} onActive={track(key)}
             hint={key === "future" && goalHint ? `Your goals, ${goalHint}` : undefined} />
         ))}
         {error && <p className="alert" role="alert">{error}</p>}
         <div className="btn-row">
-          <button type="submit" className="btn green" disabled={saving}>
+          <button type="submit" className="btn green" disabled={saving || listening}>
             <Check width={18} height={18} /> {saving ? "Saving…" : existing ? "Save" : "Save reflection"}
           </button>
           <button type="button" className="btn surface" onClick={onClose} disabled={saving}>{existing ? "Cancel" : "Skip"}</button>

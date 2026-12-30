@@ -7,6 +7,7 @@ import { Alert, Avatar, Box, Card, Field, Logo, Skeleton, ThemeToggle } from "..
 import { ArrowLeft, Brain, Calendar, Check, Lock, LogOut, Moon, Plus, Sun } from "../components/ui/icons";
 import { CommitmentForm, CommitmentRow, PriorityPicker, TimezoneSelect, WorkTimeChoice } from "../components/profile";
 import MemoryPanel from "../components/MemoryPanel";
+import { VoiceField, useVoiceBusy } from "../components/Dictation";
 import CalendarApps from "../components/CalendarApps";
 import WeeklyGoals from "../components/WeeklyGoals";
 import YourData from "../components/YourData";
@@ -34,6 +35,7 @@ function Settings({ profile, email, onSaved, onCalendarChanged }) {
   const [form, setForm] = useState(() => formFrom(profile));
   const [status, setStatus] = useState("saved"); // "saved" | "just-saved" | "dirty"
   const [saving, setSaving] = useState(false);
+  const [listening, track] = useVoiceBusy(); // Save waits for spoken words
   const [error, setError] = useState("");
   const [commitments, setCommitments] = useState(null);
   const [commitmentError, setCommitmentError] = useState("");
@@ -156,8 +158,8 @@ function Settings({ profile, email, onSaved, onCalendarChanged }) {
                   hint="Your daily overview and every time Steady suggests use this timezone." />
               </Card>
               <Card title="About you" headingLevel={3} color="orange" className="slam slam-4">
-                <Field label="Anything Steady should know about you?" as="textarea" maxLength={1000} value={form.additional_information}
-                  onChange={(e) => set("additional_information", e.target.value)}
+                <VoiceField label="Anything Steady should know about you?" maxLength={1000} value={form.additional_information}
+                  onValue={(v) => set("additional_information", v)} onActive={track("about")}
                   hint="For example, what motivates you to study. Used to personalize feedback." />
               </Card>
             </div>
@@ -246,7 +248,7 @@ function Settings({ profile, email, onSaved, onCalendarChanged }) {
         <Box className="savebar" role="region" aria-label="Unsaved changes">
           <span>You have unsaved changes.</span>
           <button type="button" className="btn surface" onClick={discard} disabled={saving}>Discard</button>
-          <button type="button" className="btn green" onClick={save} disabled={saving}>{saving ? "Saving…" : "Save changes"}</button>
+          <button type="button" className="btn green" onClick={save} disabled={saving || listening}>{saving ? "Saving…" : "Save changes"}</button>
         </Box>
       )}
       {showMemories && <MemoryPanel onClose={() => setShowMemories(false)} />}

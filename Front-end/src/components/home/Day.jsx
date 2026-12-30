@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Field, ProgressBar } from "../ui";
 import Modal from "../ui/Modal";
-import { Bulb, Check, Lock, Mic, Pencil, Play, Plus, Repeat, Trash, Users } from "../ui/icons";
-import { Dictation } from "../Dictation";
+import { Bulb, Check, Flame, Lock, Mic, Pencil, Play, Plus, Repeat, Trash, Users } from "../ui/icons";
+import { HabitSection } from "../Habits";
+import { Dictation, addWords } from "../Dictation";
 import { startFocus } from "../FocusTimer";
 import { canRecord } from "../../lib/useRecorder";
 import ReflectionDialog from "../Reflection";
@@ -292,8 +293,9 @@ const addDays = (iso, days) => {
 
 // An event's details; Delete; and Edit (name, day, times, fixed). Imported events are read-only (they follow the
 // calendar they came from). A repeating class is edited as a whole series. `original` is the event as stored: what's
-// on screen may be cut at midnight (eventsOn), and the form needs its real times.
-export function EventDialog({ event, original = event, onDelete, onUpdate, onClose }) {
+// on screen may be cut at midnight (eventsOn), and the form needs its real times. A repeating event can be made a
+// habit here (`habits`: null before the habits migration).
+export function EventDialog({ event, original = event, onDelete, onUpdate, onClose, habits = null, onStartHabit, onStopHabit, onShareHabit }) {
   const fixed = !event.changeable;
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(original.name);
@@ -381,6 +383,10 @@ export function EventDialog({ event, original = event, onDelete, onUpdate, onClo
         <p className="note"><Users /> A study group session. Whoever planned it changes it in <a href="#/groups">Study groups</a>,
           and your calendar follows. The AI plans around it.</p>
       ) : fixed && <p className="note"><Lock /> Fixed. The AI never suggests moving it.</p>}
+      {event.repeats && habits && onStartHabit && !event.import_id && !event.group_session_id && (
+        <HabitSection event={event} habit={habits.find((h) => String(h.event_id) === String(event.event_id)) ?? null}
+          onStart={onStartHabit} onStop={onStopHabit} onShare={onShareHabit} />
+      )}
       {!event.import_id && (
         <div className="btn-row">
           {onUpdate && !event.group_session_id && (
@@ -421,7 +427,7 @@ export function eventStatus(checks, eventId, date) {
 // (Reflection), once; a done one's 💡 opens it again. `reflections` is null until that table exists: no questions.
 export function TaskList({
   date, tasks, events = [], checks = [], onEventStatus, onUpdateTask, onDeleteTask, onAddTask, adding, setAdding, focused = {},
-  focusedEvents = {}, reflections = null, onSaveReflection, goals = null,
+  focusedEvents = {}, reflections = null, onSaveReflection, goals = null, habits = null,
 }) {
   const mine = tasks.filter((t) => t.date === date);
   // Each event once: an overnight one (sleep) is on the list of the day it starts, not again the morning after.
@@ -483,6 +489,7 @@ export function TaskList({
             const next = NEXT[status];
             const minutes = focusedEvents[`${e.event_id}|${date}`];
             const item = { name: e.name, date, event_id: e.event_id };
+            const habit = habits?.find((h) => String(h.event_id) === String(e.event_id));
             return (
               <li key={`event-${e.event_id}`} className={`task-row ${cls}`}>
                 <button type="button" className="check-btn" aria-label={`${e.name}, ${span(e)}: ${label}. Change status`}
@@ -499,7 +506,11 @@ export function TaskList({
                   {status === "COMPLETED" && reflectedText(item)}
                 </span>
                 <span className="task-side">
-                  <span className="tag fill-blue" title="From your calendar: it stays there too">Event</span>
+                  {habit ? (
+                    <span className="tag fill-orange habit-tag" title={`A habit: ${habit.streak} in a row`} aria-label={`Habit, ${habit.streak} in a row`}>
+                      <Flame /> {habit.streak}
+                    </span>
+                  ) : <span className="tag fill-blue" title="From your calendar: it stays there too">Event</span>}
                   <span className={`status-chip ${cls}`}>{label}</span>
                   {status === "COMPLETED" && canReflect && reflectButton(item)}
                   {status !== "COMPLETED" && (
@@ -570,9 +581,6 @@ export function TaskList({
     </>
   );
 }
-
-// Spoken words go after what's there: on the same line, or on a new line you started.
-const addWords = (before, words) => (!before.trim() ? words : before.endsWith("\n") ? before + words : `${before.trimEnd()} ${words}`);
 
 export function JournalView({ date, journals, onSaveJournal, onDeleteJournal, editing, setEditing }) {
   const journal = journals.find((j) => j.date === date);

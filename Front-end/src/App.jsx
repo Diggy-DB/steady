@@ -7,6 +7,7 @@ import Review from "./pages/Review";
 import Groups from "./pages/Groups";
 import { Skeleton } from "./components/ui";
 import { GoalsDialog } from "./components/Goals";
+import { MissedHabitsDialog } from "./components/Habits";
 import { profileIsEmpty } from "./lib/profile";
 import { applyOnboarding, takePending } from "./lib/onboarding";
 import { GOOGLE_PENDING, keepInviteForLogin, takeInvite, takeReturnTo, usesGoogle } from "./lib/auth";
@@ -20,7 +21,9 @@ import {
   deleteEvent,
   deleteJournal,
   deleteTask,
+  habitSkipAsked,
   loadCalendarImports,
+  loadHabits,
   loadMonth,
   loadPeriodGoals,
   loadPendingSuggestions,
@@ -29,16 +32,23 @@ import {
   saveJournal,
   savePeriodGoal,
   saveProfile,
+  saveHabitSkip,
   saveReflection,
   setEventStatus,
+  shareHabit,
+  startHabit,
+  stopHabit,
   updateTask,
 } from "./lib/data";
 
 // Away from the app this long (the phone's app in the background, another tab): coming back counts as opening it.
 const AWAY_MS = 30 * 60 * 1000;
-const todayIso = () => {
+const isoOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const todayIso = () => isoOf(new Date());
+const yesterdayIso = () => {
   const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  d.setDate(d.getDate() - 1);
+  return isoOf(d);
 };
 
 // The app shell: who is signed in, which page (#/login, #/signup, #/, #/settings, #/review, #/groups), and the data and handlers
@@ -58,6 +68,8 @@ function App() {
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [goals, setGoals] = useState(null); // null until loaded (or no goals table yet: no dialog, no strip)
   const [goalsOpen, setGoalsOpen] = useState(false);
+  const [habits, setHabits] = useState(null); // my habits and streaks; null before the habits migration (nothing shows)
+  const [missed, setMissed] = useState(null); // yesterday's skipped habits, to ask why once: { date, habits }
 
   // Keep track of who is signed in.
   useEffect(() => {
@@ -172,11 +184,34 @@ function App() {
     })();
   }, [userId]);
 
+  // Habits' streaks, counted by the database: read when the app opens, and again after anything that changes them.
+  const refreshHabits = useCallback(async () => {
+    try {
+      setHabits(await loadHabits(todayIso()));
+    } catch {
+      // offline for a moment: the streaks shown stay
+    }
+  }, []);
+
+  // Opening the app the day after skipped habits: ask why, once (after the goals). Asked already, or no habits: not.
+  const checkHabits = useCallback(async () => {
+    try {
+      const rows = await loadHabits(todayIso());
+      setHabits(rows);
+      const skipped = (rows ?? []).filter((h) => h.missed_yesterday);
+      const day = yesterdayIso();
+      if (skipped.length && !(await habitSkipAsked(day))) setMissed({ date: day, habits: skipped });
+    } catch {
+      // try again next time the app opens
+    }
+  }, []);
+
   // Goals: read every time the app is opened, and when coming back to it after a while (AWAY_MS), on any page.
   useEffect(() => {
     if (!userId) return undefined;
     let hiddenSince = null;
     const open = async () => {
+      checkHabits();
       try {
         setGoals(await loadPeriodGoals());
         setGoalsOpen(true);
@@ -194,7 +229,33 @@ function App() {
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [userId]);
+  }, [userId, checkHabits]);
+
+  // A habit made, stopped, or put in (or out of) the study groups' streak race. Throws, so the dialog can say why.
+  async function handleStartHabit(eventId) {
+    await startHabit(eventId, todayIso());
+    await refreshHabits();
+  }
+  async function handleStopHabit(habitId) {
+    await stopHabit(habitId);
+    await refreshHabits();
+  }
+  async function handleShareHabit(habitId, shared) {
+    await shareHabit(habitId, shared);
+    await refreshHabits();
+  }
+
+  // Why yesterday's habits were skipped: saved, and the daily overview written again so it can answer it.
+  async function answerMissed(reason) {
+    await saveHabitSkip(missed.date, missed.habits.map((h) => h.name), reason);
+    setMissed(null);
+    loadOverview(true);
+  }
+  function skipMissed() {
+    const asked = missed;
+    setMissed(null);
+    saveHabitSkip(asked.date, asked.habits.map((h) => h.name), "").catch(() => {}); // not asked again (unless this fails)
+  }
 
   // Throws, so the dialog can say what went wrong.
   async function handleSaveGoal(horizon, startsOn, text) {
@@ -243,12 +304,14 @@ function App() {
   async function handleUpdateEvent(id, changes) {
     await updateEvent(id, changes);
     await reload();
+    if (habits) refreshHabits(); // a habit's days may have changed
   }
 
   async function handleDeleteEvent(id) {
     try {
       await deleteEvent(id);
       setData((d) => ({ ...d, events: d.events.filter((e) => e.event_id !== id) }));
+      if (habits?.some((h) => String(h.event_id) === String(id))) refreshHabits(); // its habit went with it
     } catch (err) {
       setError(err.message);
     }
@@ -292,6 +355,7 @@ function App() {
     show(status);
     try {
       await setEventStatus(eventId, date, status);
+      if (habits?.some((h) => String(h.event_id) === String(eventId))) refreshHabits(); // its streak
     } catch (err) {
       show(before);
       setError(err.message);
@@ -353,7 +417,9 @@ function App() {
   const waiting = <div className="page" aria-busy="true"><Skeleton height={64} /><Skeleton height={400} /></div>;
   let page;
   if (route === "review") page = <Review profile={profile} />;
-  else if (route === "groups") page = profile ? <Groups profile={profile} onCalendarChanged={reload} /> : waiting;
+  else if (route === "groups") {
+    page = profile ? <Groups profile={profile} onCalendarChanged={reload} habits={habits} onShareHabit={handleShareHabit} /> : waiting;
+  }
   else if (route === "settings") {
     page = profile ? <Settings profile={profile} email={session.user.email} onSaved={setProfile} onCalendarChanged={reload} /> : waiting;
   } else {
@@ -378,6 +444,7 @@ function App() {
         onDismissBanner={dismissBanner}
         goals={goals}
         onOpenGoals={() => setGoalsOpen(true)}
+        habits={habits}
         handlers={{
           onAddEvent: handleAddEvent,
           onDeleteEvent: handleDeleteEvent,
@@ -389,16 +456,20 @@ function App() {
           onSaveReflection: handleSaveReflection,
           onSaveJournal: handleSaveJournal,
           onDeleteJournal: handleDeleteJournal,
+          onStartHabit: handleStartHabit,
+          onStopHabit: handleStopHabit,
+          onShareHabit: handleShareHabit,
         }}
       />
     );
   }
 
-  // The goals dialog opens over whichever page the app was opened on.
+  // The goals dialog opens over whichever page the app was opened on; then, after skipped habits, the question why.
   return (
     <>
       {page}
       {goalsOpen && goals && <GoalsDialog rows={goals} today={todayIso()} onSave={handleSaveGoal} onClose={() => setGoalsOpen(false)} />}
+      {missed && !(goalsOpen && goals) && <MissedHabitsDialog habits={missed.habits} onSave={answerMissed} onSkip={skipMissed} />}
     </>
   );
 }

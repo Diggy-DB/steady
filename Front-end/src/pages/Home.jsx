@@ -11,6 +11,7 @@ import ChatWidget from "../components/ChatWidget";
 import FocusTimer from "../components/FocusTimer";
 import PlanWeek from "../components/home/PlanWeek";
 import { GoalStrip } from "../components/Goals";
+import { HabitStrip } from "../components/Habits";
 import { ai } from "../lib/ai";
 import { dateString, loadEventFocus, loadFocusTotals } from "../lib/data";
 import { suggestionDay } from "../lib/suggestions";
@@ -20,7 +21,7 @@ const SHOWN = 6; // suggestions listed before "Show all"
 
 function Home({
   profile, data, error, shown, onChangeMonth, suggestions, onSuggestionsChanged, reload, overview, overviewBusy, overviewError,
-  onRefreshOverview, profileBanner, onDismissBanner, goals, onOpenGoals, handlers,
+  onRefreshOverview, profileBanner, onDismissBanner, goals, onOpenGoals, habits = null, handlers,
 }) {
   const now = new Date();
   const today = dateString(now.getFullYear(), now.getMonth(), now.getDate());
@@ -45,7 +46,7 @@ function Home({
   useEffect(() => {
     loadEventFocus(eventIds ? eventIds.split(",").map(Number) : []).then(setFocusedEvents).catch(() => setFocusedEvents({}));
   }, [eventIds, focusSaves]);
-  const taskHandlers = { ...handlers, focused, focusedEvents, reflections: data.reflections, goals };
+  const taskHandlers = { ...handlers, focused, focusedEvents, reflections: data.reflections, goals, habits };
   const planned = () => {
     onSuggestionsChanged();
     reload();
@@ -108,7 +109,8 @@ function Home({
       {addingEvent && <AddEventDialog date={selectedDate} onAdd={handlers.onAddEvent} onClose={() => setAddingEvent(false)} />}
       {openEvent && (
         <EventDialog event={openEvent} original={data.events.find((e) => e.event_id === openEvent.event_id) ?? openEvent}
-          onDelete={handlers.onDeleteEvent} onUpdate={handlers.onUpdateEvent} onClose={() => setOpenEvent(null)} />
+          onDelete={handlers.onDeleteEvent} onUpdate={handlers.onUpdateEvent} onClose={() => setOpenEvent(null)}
+          habits={habits} onStartHabit={handlers.onStartHabit} onStopHabit={handlers.onStopHabit} onShareHabit={handlers.onShareHabit} />
       )}
     </>
   );
@@ -119,7 +121,12 @@ function Home({
       <button type="button" className="btn surface" onClick={onDismissBanner}>Later</button>
     </Box>
   );
-  const goalStrip = <GoalStrip rows={goals} today={today} onOpen={onOpenGoals} className="slam slam-1" />;
+  const goalStrip = (
+    <>
+      <GoalStrip rows={goals} today={today} onOpen={onOpenGoals} className="slam slam-1" />
+      <HabitStrip habits={habits} hasRepeating={data.events.some((e) => e.repeats)} className="slam slam-1" />
+    </>
+  );
 
   // ---- Phone ----
   if (phone) {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import AppHeader from "../components/home/AppHeader";
 import Modal from "../components/ui/Modal";
+import { StreakRace } from "../components/Habits";
 import { Alert, Box, Card, Field, Skeleton } from "../components/ui";
 import { ArrowLeft, Calendar, Check, Copy, LogOut, Pencil, Plus, Refresh, Trash, Users, X } from "../components/ui/icons";
 import {
@@ -14,7 +15,8 @@ import "../styles/groups.css";
 
 // Study groups (#/groups, and #/groups?join=<code> from an invite link): make a group, send its link, find a time
 // when everyone is free, and plan sessions that go on each member's own calendar. Nobody sees anyone's calendar:
-// the database returns free times only, counting those who share their busy times.
+// the database returns free times only, counting those who share their busy times. Each group also has a streak race:
+// the habits its members chose to share, longest streak first (Habits.jsx).
 
 const LENGTHS = [[30, "30 min"], [60, "1 hour"], [90, "1.5 hours"], [120, "2 hours"], [180, "3 hours"]];
 const SPANS = [[3, "3 days"], [7, "7 days"], [14, "2 weeks"]];
@@ -32,7 +34,7 @@ function remembered() {
   }
 }
 
-function Groups({ profile, onCalendarChanged }) {
+function Groups({ profile, onCalendarChanged, habits = null, onShareHabit }) {
   const me = profile?.user_id;
   const zone = profile?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const [groups, setGroups] = useState(null); // null = loading
@@ -115,7 +117,7 @@ function Groups({ profile, onCalendarChanged }) {
 
         {group ? (
           <GroupDetail key={group.group_id} group={group} me={me} zone={zone}
-            onGroupsChanged={refresh} onCalendarChanged={onCalendarChanged} />
+            onGroupsChanged={refresh} onCalendarChanged={onCalendarChanged} habits={habits} onShareHabit={onShareHabit} />
         ) : groups !== null && (
           <Box className="groups-empty">
             <h2>Plan study sessions together</h2>
@@ -243,7 +245,7 @@ function JoinWithCode({ onJoined }) {
   );
 }
 
-function GroupDetail({ group, me, zone, onGroupsChanged, onCalendarChanged }) {
+function GroupDetail({ group, me, zone, onGroupsChanged, onCalendarChanged, habits, onShareHabit }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [planning, setPlanning] = useState(null); // the session form's starting values, or null when closed
@@ -300,6 +302,7 @@ function GroupDetail({ group, me, zone, onGroupsChanged, onCalendarChanged }) {
     <div className="group-main">
       {error && <Alert>{error}</Alert>}
       <MembersCard group={group} data={data} me={me} owner={owner} mine={mine} act={act} onLeave={leave} onDelete={remove} />
+      {onShareHabit && <StreakRace groupId={group.group_id} me={me} habits={habits} onShare={onShareHabit} />}
       <FreeTimes group={group} data={data} me={me} onPlan={(slot, minutes) => setPlanning({
         name: "Study session", day: slot.day, start: slot.start_time.slice(0, 5), end: addMinutes(slot.start_time.slice(0, 5), minutes), place: "",
       })} />

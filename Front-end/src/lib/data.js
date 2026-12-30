@@ -274,6 +274,48 @@ export async function savePeriodGoal(horizon, startsOn, goal) {
 }
 
 
+// ---- Habits (habits, habit_skips): a repeating event whose Done ticks make a streak. The database counts the
+// streaks (habit_streaks), so the app, the AI and the study groups' streak race all see the same numbers. ----
+
+// "Can't find the function / table": the habits migration isn't applied yet.
+const missing = (error) => /could not find the (function|table)|does not exist|PGRST20[25]/i.test(`${error?.code} ${error?.message}`);
+
+// My habits and their streaks on my `today`, or null before the habits migration (then nothing about habits shows).
+export async function loadHabits(today) {
+  const { data, error } = await supabase.rpc("habit_streaks", { p_today: today });
+  if (error) {
+    if (missing(error)) return null;
+    throw new Error(error.message);
+  }
+  return Array.isArray(data) ? data : null;
+}
+
+// Counting starts today: earlier ticks don't count.
+export async function startHabit(eventId, today) {
+  check(await supabase.from("habits").insert({ event_id: eventId, started_on: today }));
+}
+
+export async function stopHabit(habitId) {
+  check(await supabase.from("habits").delete().eq("habit_id", habitId));
+}
+
+// In (or out of) my study groups' streak race.
+export async function shareHabit(habitId, shared) {
+  check(await supabase.from("habits").update({ shared }).eq("habit_id", habitId));
+}
+
+// Was I already asked why I skipped that day's habits? (A row, even with no reason, means yes.) Can't tell: yes.
+export async function habitSkipAsked(date) {
+  const { data, error } = await supabase.from("habit_skips").select("date").eq("date", date);
+  return Boolean(error) || data.length > 0;
+}
+
+// The answer ("" = asked, chose not to say), with the names of the habits skipped that day.
+export async function saveHabitSkip(date, missed, reason) {
+  check(await supabase.from("habit_skips").upsert({ date, missed, reason: reason.trim().slice(0, 2000) }, { onConflict: "user_id,date" }));
+}
+
+
 // ---- Weekly review: one week's events, tasks, focus time, journal days and AI suggestions. ----
 
 export async function loadWeek(monday) {
@@ -321,11 +363,11 @@ async function allRows(table, columns = "*", own = null, userId = null) {
 
 // Secret links (an imported calendar's address, the calendar link's token) are left out, in case the file is shared.
 // Tables from the newest migration are left out until it's applied (the API says it can't find them).
-const NEWER_TABLES = ["reflections", "goals"];
+const NEWER_TABLES = ["reflections", "goals", "habits", "habit_skips"];
 export const EXPORT_TABLES = {
   users: "*", calendar_events: "*", tasks: "*", journals: "*", ai_suggestions: "*", activity_log: "*",
   daily_overviews: "*", chat_conversations: "*", chat_messages: "*", ai_feedback: "*", weekly_goals: "*",
-  focus_sessions: "*", event_checks: "*", reflections: "*", goals: "*", calendar_imports: "import_id, name, last_synced_at, last_error, created_at",
+  focus_sessions: "*", event_checks: "*", reflections: "*", goals: "*", habits: "*", habit_skips: "*", calendar_imports: "import_id, name, last_synced_at, last_error, created_at",
   // Study groups: the groups I'm in (not their invite codes), my membership, and the sessions I planned.
   study_groups: "group_id, name, created_at", group_members: ["*", "user_id"], group_sessions: ["*", "created_by"],
 };
