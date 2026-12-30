@@ -22,7 +22,7 @@ const shortTimes = (event) => ({
 export async function loadMonth(year, month) {
   const first = dateString(year, month, 1);
   const last = dateString(year, month, new Date(year, month + 1, 0).getDate());
-  const [events, repeating, tasks, journals, checks] = await Promise.all([
+  const [events, repeating, tasks, journals, checks, reflections] = await Promise.all([
     // (by end_date: an event from the night before the 1st that runs past midnight shows on the 1st too)
     supabase.from("calendar_events").select("*").is("recurrence_rule", null)
       .gte("end_date", first).lte("start_date", last).order("start_date").order("start_time"),
@@ -32,12 +32,16 @@ export async function loadMonth(year, month) {
     supabase.from("journals").select("*").gte("date", first).lte("date", last),
     // Events ticked off in the to-do list, one row per event and day.
     supabase.from("event_checks").select("event_id, date, status").gte("date", first).lte("date", last),
+    // What was written after finishing to-do items (enjoyed, learned, future goal), by the day they were done.
+    supabase.from("reflections").select("*").gte("date", first).lte("date", last),
   ]);
   const all = [...check(events), ...check(repeating).flatMap((row) => expandEvent(row, first, last))]
     .map(shortTimes)
     .sort((a, b) => (a.start_date + a.start_time).localeCompare(b.start_date + b.start_time));
-  // (before the event_checks migration is applied, no ticks rather than no month)
-  return { events: all, tasks: check(tasks), journals: check(journals), checks: checks.error ? [] : checks.data };
+  // (before the event_checks migration is applied, no ticks rather than no month; before the reflections one, null:
+  // marking something done doesn't ask the three questions)
+  return { events: all, tasks: check(tasks), journals: check(journals), checks: checks.error ? [] : checks.data,
+    reflections: reflections.error ? null : reflections.data };
 }
 
 // The signed-in user's profile (public.users). The database made it at sign-up, from the sign-up form.
@@ -229,6 +233,47 @@ export async function loadEventFocus(eventIds) {
 }
 
 
+// ---- Reflections (reflections): after a to-do item is marked Done, what was enjoyed, learned, and how it helps a
+// future goal. Linked to the task, or to the event on that day; the name and day are kept with it. ----
+
+const REFLECTION_FIELDS = ["enjoyed", "learned", "future"];
+
+// Adds or edits one; with every answer empty, an existing one is deleted (null) and a new one isn't saved.
+export async function saveReflection({ reflection_id = null, date, name, task_id = null, event_id = null, ...answers }) {
+  const texts = Object.fromEntries(REFLECTION_FIELDS.map((k) => [k, (answers[k] ?? "").trim().slice(0, 2000)]));
+  const empty = REFLECTION_FIELDS.every((k) => !texts[k]);
+  if (reflection_id) {
+    if (empty) {
+      check(await supabase.from("reflections").delete().eq("reflection_id", reflection_id));
+      return null;
+    }
+    return check(await supabase.from("reflections").update(texts).eq("reflection_id", reflection_id).select().single());
+  }
+  if (empty) return null;
+  const row = { date, name: name.slice(0, 200), ...texts, ...(task_id ? { task_id } : {}), ...(event_id ? { event_id } : {}) };
+  return check(await supabase.from("reflections").insert(row).select().single());
+}
+
+
+// ---- Goals (goals): this week's, month's and year's, and the 15-year one (src/lib/goals.js). ----
+
+// The latest goals, newest first: plenty for the current ones and the ones before them. Throws before the migration.
+export async function loadPeriodGoals() {
+  return check(await supabase.from("goals").select("*").order("starts_on", { ascending: false }).limit(60));
+}
+
+// Sets a period's goal (adding or replacing it); an empty goal deletes it (null).
+export async function savePeriodGoal(horizon, startsOn, goal) {
+  const text = goal.trim().slice(0, 1000);
+  if (!text) {
+    check(await supabase.from("goals").delete().eq("horizon", horizon).eq("starts_on", startsOn));
+    return null;
+  }
+  return check(await supabase.from("goals").upsert({ horizon, starts_on: startsOn, goal: text }, { onConflict: "user_id,horizon,starts_on" })
+    .select().single());
+}
+
+
 // ---- Weekly review: one week's events, tasks, focus time, journal days and AI suggestions. ----
 
 export async function loadWeek(monday) {
@@ -275,10 +320,12 @@ async function allRows(table, columns = "*", own = null, userId = null) {
 }
 
 // Secret links (an imported calendar's address, the calendar link's token) are left out, in case the file is shared.
+// Tables from the newest migration are left out until it's applied (the API says it can't find them).
+const NEWER_TABLES = ["reflections", "goals"];
 export const EXPORT_TABLES = {
   users: "*", calendar_events: "*", tasks: "*", journals: "*", ai_suggestions: "*", activity_log: "*",
   daily_overviews: "*", chat_conversations: "*", chat_messages: "*", ai_feedback: "*", weekly_goals: "*",
-  focus_sessions: "*", event_checks: "*", calendar_imports: "import_id, name, last_synced_at, last_error, created_at",
+  focus_sessions: "*", event_checks: "*", reflections: "*", goals: "*", calendar_imports: "import_id, name, last_synced_at, last_error, created_at",
   // Study groups: the groups I'm in (not their invite codes), my membership, and the sessions I planned.
   study_groups: "group_id, name, created_at", group_members: ["*", "user_id"], group_sessions: ["*", "created_by"],
 };
@@ -288,7 +335,11 @@ export async function exportMyData(memories = null) {
   const { data: { user } } = await supabase.auth.getUser();
   for (const [table, spec] of Object.entries(EXPORT_TABLES)) {
     const [columns, own] = Array.isArray(spec) ? spec : [spec, null];
-    data[table] = await allRows(table, columns, own, user?.id);
+    try {
+      data[table] = await allRows(table, columns, own, user?.id);
+    } catch (err) {
+      if (!NEWER_TABLES.includes(table) || !/could not find the table|does not exist/i.test(err.message)) throw err;
+    }
   }
   data.ai_memories = memories ?? "The AI server wasn't reachable, so what it remembers isn't included.";
   return data;

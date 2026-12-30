@@ -1,8 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Field, ProgressBar } from "../ui";
 import Modal from "../ui/Modal";
-import { Check, Lock, Pencil, Play, Plus, Repeat, Trash, Users } from "../ui/icons";
+import { Bulb, Check, Lock, Mic, Pencil, Play, Plus, Repeat, Trash, Users } from "../ui/icons";
+import { Dictation } from "../Dictation";
 import { startFocus } from "../FocusTimer";
+import { canRecord } from "../../lib/useRecorder";
+import ReflectionDialog from "../Reflection";
 import { changeRule, describeRule, firstOn, parseRule, ruleUntil, ruleWeekdays, weeklyRule } from "../../lib/recurrence";
 import { describeSuggestion, suggestionDay } from "../../lib/suggestions";
 
@@ -414,10 +417,11 @@ export function eventStatus(checks, eventId, date) {
 
 // The day's to-do list: its calendar events first, at their times (they stay in the calendar too; their status
 // changes nothing there), then its tasks (which aren't in the calendar: they can be done any time that day). Both go
-// To do › Doing › Done, and both have the focus timer's ▶.
+// To do › Doing › Done, and both have the focus timer's ▶. Marking one Done asks what was enjoyed and learned
+// (Reflection), once; a done one's 💡 opens it again. `reflections` is null until that table exists: no questions.
 export function TaskList({
   date, tasks, events = [], checks = [], onEventStatus, onUpdateTask, onDeleteTask, onAddTask, adding, setAdding, focused = {},
-  focusedEvents = {},
+  focusedEvents = {}, reflections = null, onSaveReflection, goals = null,
 }) {
   const mine = tasks.filter((t) => t.date === date);
   // Each event once: an overnight one (sleep) is on the list of the day it starts, not again the morning after.
@@ -428,6 +432,28 @@ export function TaskList({
     + dayEvents.filter((e) => eventStatus(checks, e.event_id, date) === "COMPLETED").length;
   const [name, setName] = useState("");
   const [details, setDetails] = useState("");
+  const [reflecting, setReflecting] = useState(null); // { item, existing }
+  const canReflect = Array.isArray(reflections) && Boolean(onSaveReflection);
+  const reflectionOf = (item) => (canReflect ? reflections.find((r) => (item.task_id
+    ? String(r.task_id) === String(item.task_id) : String(r.event_id) === String(item.event_id) && r.date === item.date)) ?? null : null);
+  // Done for the first time: the three questions (not again once answered).
+  const askIfDone = (next, item) => {
+    if (next === "COMPLETED" && canReflect && !reflectionOf(item)) setReflecting({ item, existing: null });
+  };
+  const reflectButton = (item) => {
+    const mine = reflectionOf(item);
+    return (
+      <button type="button" className={`ghost-btn ${mine ? "reflected" : ""}`} onClick={() => setReflecting({ item, existing: mine })}
+        aria-label={mine ? `Your reflection on ${item.name}` : `Reflect on ${item.name}`} title={mine ? "Your reflection" : "Reflect"}>
+        <Bulb />
+      </button>
+    );
+  };
+  const reflectedText = (item) => {
+    const mine = reflectionOf(item);
+    if (!mine) return null;
+    return <span className="task-desc reflected">💡 {mine.enjoyed ? `Enjoyed: ${mine.enjoyed}` : mine.learned ? `Learned: ${mine.learned}` : "Reflected"}</span>;
+  };
 
   function handleAdd(e) {
     e.preventDefault();
@@ -456,20 +482,26 @@ export function TaskList({
             const [label, cls] = CHIP[status];
             const next = NEXT[status];
             const minutes = focusedEvents[`${e.event_id}|${date}`];
+            const item = { name: e.name, date, event_id: e.event_id };
             return (
               <li key={`event-${e.event_id}`} className={`task-row ${cls}`}>
-                <button type="button" className="check-btn" onClick={() => onEventStatus(e.event_id, date, next === "NOT_STARTED" ? null : next)}
-                  aria-label={`${e.name}, ${span(e)}: ${label}. Change status`}>
+                <button type="button" className="check-btn" aria-label={`${e.name}, ${span(e)}: ${label}. Change status`}
+                  onClick={() => {
+                    onEventStatus(e.event_id, date, next === "NOT_STARTED" ? null : next);
+                    askIfDone(next, item);
+                  }}>
                   <span className={`check ${cls}`}><Check /></span>
                 </button>
                 <span className="task-main">
                   <span className="task-name">{e.name}</span>
                   <span className="task-desc">{span(e)}</span>
                   {minutes > 0 && <span className="task-desc focused">⏱ {focusedText(minutes)} focused</span>}
+                  {status === "COMPLETED" && reflectedText(item)}
                 </span>
                 <span className="task-side">
                   <span className="tag fill-blue" title="From your calendar: it stays there too">Event</span>
                   <span className={`status-chip ${cls}`}>{label}</span>
+                  {status === "COMPLETED" && canReflect && reflectButton(item)}
                   {status !== "COMPLETED" && (
                     <button type="button" className="ghost-btn" onClick={() => startFocus({ event_id: e.event_id, name: e.name })}
                       aria-label={`Focus on ${e.name} for 25 minutes`} title="Focus for 25 minutes">
@@ -482,21 +514,28 @@ export function TaskList({
           })}
           {mine.map((t) => {
             const [label, cls] = CHIP[t.status] ?? CHIP.NOT_STARTED;
+            const item = { name: t.name, date, task_id: t.task_id };
             return (
               <li key={t.task_id} className={`task-row ${cls}`}>
-                <button type="button" className="check-btn" onClick={() => onUpdateTask(t.task_id, { status: NEXT[t.status] ?? "IN_PROGRESS" })}
-                  aria-label={`${t.name}: ${label}. Change status`}>
+                <button type="button" className="check-btn" aria-label={`${t.name}: ${label}. Change status`}
+                  onClick={() => {
+                    const next = NEXT[t.status] ?? "IN_PROGRESS";
+                    onUpdateTask(t.task_id, { status: next });
+                    askIfDone(next, item);
+                  }}>
                   <span className={`check ${cls}`}><Check /></span>
                 </button>
                 <span className="task-main">
                   <span className="task-name">{t.name}</span>
                   {t.description && <span className="task-desc">{t.description}</span>}
                   {focused[t.task_id] > 0 && <span className="task-desc focused">⏱ {focusedText(focused[t.task_id])} focused</span>}
+                  {t.status === "COMPLETED" && reflectedText(item)}
                 </span>
                 <span className="task-side">
                   {t.created_by === "AI" && <span className="tag fill-purple">AI</span>}
                   {t.import_id && <span className="tag fill-blue" title="From a calendar you imported (D2L, Canvas, ...)">Imported</span>}
                   <span className={`status-chip ${cls}`}>{label}</span>
+                  {t.status === "COMPLETED" && canReflect && reflectButton(item)}
                   {t.status !== "COMPLETED" && (
                     <button type="button" className="ghost-btn" onClick={() => startFocus(t)} aria-label={`Focus on ${t.name} for 25 minutes`}
                       title="Focus for 25 minutes">
@@ -524,14 +563,23 @@ export function TaskList({
           </div>
         </form>
       )}
+      {reflecting && (
+        <ReflectionDialog item={reflecting.item} existing={reflecting.existing} goals={goals} onSave={onSaveReflection}
+          onClose={() => setReflecting(null)} />
+      )}
     </>
   );
 }
+
+// Spoken words go after what's there: on the same line, or on a new line you started.
+const addWords = (before, words) => (!before.trim() ? words : before.endsWith("\n") ? before + words : `${before.trimEnd()} ${words}`);
 
 export function JournalView({ date, journals, onSaveJournal, onDeleteJournal, editing, setEditing }) {
   const journal = journals.find((j) => j.date === date);
   const [text, setText] = useState(journal?.information ?? "");
   const [saved, setSaved] = useState(false);
+  const [speakNow, setSpeakNow] = useState(false); // "Speak entry": open the box and start listening
+  const [voiceBusy, setVoiceBusy] = useState(false); // listening, or writing down what was said
 
   // Another day selected, or the entry changed (e.g. a journal note from the AI was accepted).
   useEffect(() => {
@@ -539,8 +587,12 @@ export function JournalView({ date, journals, onSaveJournal, onDeleteJournal, ed
     setSaved(false);
   }, [date, journal?.information]);
 
+  useEffect(() => {
+    if (!editing) setSpeakNow(false);
+  }, [editing]);
+
   async function handleSave() {
-    if (text.trim() === "") return;
+    if (text.trim() === "" || voiceBusy) return;
     const ok = await onSaveJournal(date, text, journal?.journal_id);
     setSaved(ok);
     if (ok) setEditing(false);
@@ -549,9 +601,12 @@ export function JournalView({ date, journals, onSaveJournal, onDeleteJournal, ed
   if (editing) {
     return (
       <>
-        <Field label="How did today go?" as="textarea" value={text} onChange={(e) => { setText(e.target.value); setSaved(false); }} autoFocus />
+        <Field label="How did today go?" as="textarea" value={text} onChange={(e) => { setText(e.target.value); setSaved(false); }}
+          autoFocus={!speakNow} />
+        <Dictation onText={(words) => { setText((before) => addWords(before, words)); setSaved(false); }} onActive={setVoiceBusy}
+          autoStart={speakNow} />
         <div className="add-form row" style={{ border: "none", padding: 0, flexDirection: "row", flexWrap: "wrap" }}>
-          <button type="button" className="btn green" onClick={handleSave} disabled={!text.trim()}><Check width={18} height={18} /> Save</button>
+          <button type="button" className="btn green" onClick={handleSave} disabled={!text.trim() || voiceBusy}><Check width={18} height={18} /> Save</button>
           <button type="button" className="btn surface" onClick={() => setEditing(false)}>Cancel</button>
           {journal && (
             <button type="button" className="btn orange" onClick={() => { onDeleteJournal(journal.journal_id); setEditing(false); }}>
@@ -567,9 +622,16 @@ export function JournalView({ date, journals, onSaveJournal, onDeleteJournal, ed
       {journal ? <p className="entry">{journal.information}</p> : <p className="empty">No journal entry yet. How did today go?</p>}
       {saved && <p className="note" role="status"><Check /> Saved</p>}
       {!journal && (
-        <button type="button" className="btn surface" style={{ alignSelf: "flex-start" }} onClick={() => setEditing(true)}>
-          <Pencil width={18} height={18} /> Write entry
-        </button>
+        <div className="journal-start">
+          <button type="button" className="btn surface" onClick={() => setEditing(true)}>
+            <Pencil width={18} height={18} /> Write entry
+          </button>
+          {canRecord() && (
+            <button type="button" className="btn surface" onClick={() => { setSpeakNow(true); setEditing(true); }}>
+              <Mic width={18} height={18} /> Speak entry
+            </button>
+          )}
+        </div>
       )}
       <p className="note"><Lock /> Private to you. Used only to personalize your feedback.</p>
     </>

@@ -68,7 +68,7 @@ class FixtureStore:
         self.activity: list[dict] = []
         self._overviews: dict[tuple[str, str], dict] = {}
         self._lock = threading.Lock()  # the demo server answers requests on several threads
-
+    
     def user(self, user_id: str) -> dict:
         for user in self.data["users"]:
             if user["user_id"] == user_id:
@@ -91,6 +91,15 @@ class FixtureStore:
     def weekly_goals(self, user_id: str) -> list[dict]:
         """Active weekly goals (weekly.py), e.g. {"activity": "Gym", "times": 3, "minutes": 60, "days": "any"}."""
         return [g for g in self.data.get("weekly_goals", []) if g["user_id"] == user_id and g.get("active", True)]
+
+    def reflections(self, user_id: str, first_day: date, last_day: date) -> list[dict]:
+        """What this user wrote after finishing a to-do item (enjoyed, learned, future), on days between two days."""
+        return [r for r in self.data.get("reflections", [])
+                if r["user_id"] == user_id and first_day.isoformat() <= r["date"] <= last_day.isoformat()]
+
+    def goals(self, user_id: str) -> list[dict]:
+        """This user's goals for a week, month, year or 15 years ({"horizon", "starts_on", "goal"}), newest first."""
+        return sorted((g for g in self.data.get("goals", []) if g["user_id"] == user_id), key=lambda g: g["starts_on"], reverse=True)
 
     def tasks(self, user_id: str, first_day: date, last_day: date) -> list[dict]:
         """This user's tasks due between two days (inclusive)."""

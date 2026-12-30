@@ -160,6 +160,23 @@ class SupabaseStore:
     def weekly_goals(self, user_id: str) -> list[dict]:
         return self._get("weekly_goals", [("user_id", f"eq.{user_id}"), ("active", "is.true"), ("order", "created_at.asc")])
 
+    def _get_newer(self, table: str, params: list[tuple[str, str]]) -> list[dict]:
+        """_get for a table from a later migration: until it's applied, the API answers 404, read here as no rows."""
+        try:
+            return self._get(table, params)
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code == 404:
+                return []
+            raise
+
+    def reflections(self, user_id: str, first_day: date, last_day: date) -> list[dict]:
+        return self._get_newer("reflections", [("user_id", f"eq.{user_id}"), ("date", f"gte.{first_day.isoformat()}"),
+                                               ("date", f"lte.{last_day.isoformat()}"), ("order", "created_at.asc")])
+
+    def goals(self, user_id: str) -> list[dict]:
+        """The latest goals, newest first: plenty for this week's, month's, year's and the 15-year one."""
+        return self._get_newer("goals", [("user_id", f"eq.{user_id}"), ("order", "starts_on.desc"), ("limit", "40")])
+
     # ---- Imported calendars (calendar_import.py): rows the sync owns, tagged with import_id ----
 
     def calendar_imports(self, user_id: str) -> list[dict]:

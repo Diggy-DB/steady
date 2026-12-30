@@ -6,6 +6,7 @@ import Settings from "./pages/Settings";
 import Review from "./pages/Review";
 import Groups from "./pages/Groups";
 import { Skeleton } from "./components/ui";
+import { GoalsDialog } from "./components/Goals";
 import { profileIsEmpty } from "./lib/profile";
 import { applyOnboarding, takePending } from "./lib/onboarding";
 import { GOOGLE_PENDING, keepInviteForLogin, takeInvite, takeReturnTo, usesGoogle } from "./lib/auth";
@@ -21,14 +22,24 @@ import {
   deleteTask,
   loadCalendarImports,
   loadMonth,
+  loadPeriodGoals,
   loadPendingSuggestions,
   updateEvent,
   loadProfile,
   saveJournal,
+  savePeriodGoal,
   saveProfile,
+  saveReflection,
   setEventStatus,
   updateTask,
 } from "./lib/data";
+
+// Away from the app this long (the phone's app in the background, another tab): coming back counts as opening it.
+const AWAY_MS = 30 * 60 * 1000;
+const todayIso = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
 
 // The app shell: who is signed in, which page (#/login, #/signup, #/, #/settings, #/review, #/groups), and the data and handlers
 // the pages share. The handlers are the same as before the redesign; only the pages around them are new.
@@ -37,7 +48,7 @@ function App() {
   const route = useRoute();
   const [session, setSession] = useState(undefined); // undefined = still checking
   const [shown, setShown] = useState({ year: today.getFullYear(), month: today.getMonth() });
-  const [data, setData] = useState({ events: [], tasks: [], journals: [], checks: [] });
+  const [data, setData] = useState({ events: [], tasks: [], journals: [], checks: [], reflections: null });
   const [error, setError] = useState("");
   const [profile, setProfile] = useState(null);
   const [suggestions, setSuggestions] = useState([]);
@@ -45,6 +56,8 @@ function App() {
   const [overviewBusy, setOverviewBusy] = useState("loading"); // "loading" | "refreshing" | ""
   const [overviewError, setOverviewError] = useState("");
   const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [goals, setGoals] = useState(null); // null until loaded (or no goals table yet: no dialog, no strip)
+  const [goalsOpen, setGoalsOpen] = useState(false);
 
   // Keep track of who is signed in.
   useEffect(() => {
@@ -159,6 +172,37 @@ function App() {
     })();
   }, [userId]);
 
+  // Goals: read every time the app is opened, and when coming back to it after a while (AWAY_MS), on any page.
+  useEffect(() => {
+    if (!userId) return undefined;
+    let hiddenSince = null;
+    const open = async () => {
+      try {
+        setGoals(await loadPeriodGoals());
+        setGoalsOpen(true);
+      } catch {
+        setGoals(null); // the goals table isn't there yet
+      }
+    };
+    open();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") hiddenSince = Date.now();
+      else if (hiddenSince !== null) {
+        if (Date.now() - hiddenSince >= AWAY_MS) open();
+        hiddenSince = null;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [userId]);
+
+  // Throws, so the dialog can say what went wrong.
+  async function handleSaveGoal(horizon, startsOn, text) {
+    const saved = await savePeriodGoal(horizon, startsOn, text);
+    setGoals((all) => [...(all ?? []).filter((g) => !(g.horizon === horizon && g.starts_on === startsOn)), ...(saved ? [saved] : [])]
+      .sort((a, b) => b.starts_on.localeCompare(a.starts_on)));
+  }
+
   // Today's overview of yesterday (written once a day by the AI service, then saved).
   const loadOverview = useCallback(async (refresh = false) => {
     setOverviewBusy(refresh ? "refreshing" : "loading");
@@ -254,6 +298,15 @@ function App() {
     }
   }
 
+  // A reflection on something done (the three questions); throws, so the dialog can say what went wrong.
+  async function handleSaveReflection(fields) {
+    const saved = await saveReflection(fields);
+    setData((d) => ({
+      ...d,
+      reflections: [...(d.reflections ?? []).filter((r) => r.reflection_id !== fields.reflection_id), ...(saved ? [saved] : [])],
+    }));
+  }
+
   async function handleSaveJournal(date, information, journalId) {
     try {
       const saved = await saveJournal(date, information, journalId);
@@ -297,55 +350,56 @@ function App() {
   }
   if (!session) return route === "signup" ? <Signup /> : <Login />;
 
-  if (route === "review") return <Review profile={profile} />;
-
-  if (route === "groups") {
-    return profile ? (
-      <Groups profile={profile} onCalendarChanged={reload} />
-    ) : (
-      <div className="page" aria-busy="true"><Skeleton height={64} /><Skeleton height={400} /></div>
+  const waiting = <div className="page" aria-busy="true"><Skeleton height={64} /><Skeleton height={400} /></div>;
+  let page;
+  if (route === "review") page = <Review profile={profile} />;
+  else if (route === "groups") page = profile ? <Groups profile={profile} onCalendarChanged={reload} /> : waiting;
+  else if (route === "settings") {
+    page = profile ? <Settings profile={profile} email={session.user.email} onSaved={setProfile} onCalendarChanged={reload} /> : waiting;
+  } else {
+    page = (
+      <Home
+        profile={profile}
+        data={data}
+        error={error}
+        shown={shown}
+        onChangeMonth={changeMonth}
+        suggestions={suggestions}
+        onSuggestionsChanged={reloadSuggestions}
+        reload={() => {
+          reload();
+          reloadSuggestions();
+        }}
+        overview={overview}
+        overviewBusy={overviewBusy}
+        overviewError={overviewError}
+        onRefreshOverview={() => loadOverview(true)}
+        profileBanner={profile && profileIsEmpty(profile) && !bannerDismissed}
+        onDismissBanner={dismissBanner}
+        goals={goals}
+        onOpenGoals={() => setGoalsOpen(true)}
+        handlers={{
+          onAddEvent: handleAddEvent,
+          onDeleteEvent: handleDeleteEvent,
+          onUpdateEvent: handleUpdateEvent,
+          onAddTask: handleAddTask,
+          onUpdateTask: handleUpdateTask,
+          onDeleteTask: handleDeleteTask,
+          onEventStatus: handleEventStatus,
+          onSaveReflection: handleSaveReflection,
+          onSaveJournal: handleSaveJournal,
+          onDeleteJournal: handleDeleteJournal,
+        }}
+      />
     );
   }
 
-  if (route === "settings") {
-    return profile ? (
-      <Settings profile={profile} email={session.user.email} onSaved={setProfile} onCalendarChanged={reload} />
-    ) : (
-      <div className="page" aria-busy="true"><Skeleton height={64} /><Skeleton height={400} /></div>
-    );
-  }
-
+  // The goals dialog opens over whichever page the app was opened on.
   return (
-    <Home
-      profile={profile}
-      data={data}
-      error={error}
-      shown={shown}
-      onChangeMonth={changeMonth}
-      suggestions={suggestions}
-      onSuggestionsChanged={reloadSuggestions}
-      reload={() => {
-        reload();
-        reloadSuggestions();
-      }}
-      overview={overview}
-      overviewBusy={overviewBusy}
-      overviewError={overviewError}
-      onRefreshOverview={() => loadOverview(true)}
-      profileBanner={profile && profileIsEmpty(profile) && !bannerDismissed}
-      onDismissBanner={dismissBanner}
-      handlers={{
-        onAddEvent: handleAddEvent,
-        onDeleteEvent: handleDeleteEvent,
-        onUpdateEvent: handleUpdateEvent,
-        onAddTask: handleAddTask,
-        onUpdateTask: handleUpdateTask,
-        onDeleteTask: handleDeleteTask,
-        onEventStatus: handleEventStatus,
-        onSaveJournal: handleSaveJournal,
-        onDeleteJournal: handleDeleteJournal,
-      }}
-    />
+    <>
+      {page}
+      {goalsOpen && goals && <GoalsDialog rows={goals} today={todayIso()} onSave={handleSaveGoal} onClose={() => setGoalsOpen(false)} />}
+    </>
   );
 }
 

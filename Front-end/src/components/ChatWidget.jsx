@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ai } from "../lib/ai";
 import { createConversation, deleteConversation, listConversations, loadConversation, rateAnswer, saveMessage, titleFrom } from "../lib/chats";
+import { clock, useRecorder } from "../lib/useRecorder";
 import SuggestionCard from "./home/SuggestionCard";
 import { Chat, History, Mic, Paperclip, Plus, Send, Sparkle, Speaker, Stop, ThumbDown, ThumbUp, Trash, X } from "./ui/icons";
 
@@ -13,7 +14,8 @@ let nextMessageId = 1;
 // The paperclip sends a syllabus (PDF or photo): the AI reads it and suggests every deadline,
 // exam and weekly class in it, as cards like any other suggestion.
 // The microphone records a voice message; the AI server turns it into text (Whisper), which lands in the message
-// box to check and send. Browsers only allow the microphone on https pages (and localhost).
+// box to check and send (the recorder is lib/useRecorder.js, shared with the journal's Speak button). Browsers only
+// allow the microphone on https pages (and localhost).
 // History (like Claude's): every conversation is saved (lib/chats.js). The app starts with a new chat, and opening the
 // chat after 30 idle minutes starts another; past chats are in History, to open, continue or delete.
 // `request` ({id, text}) opens the chat and sends that message, e.g. "Ask Steady" on the daily overview.
@@ -25,10 +27,6 @@ const POLL_MS = 2500;
 const GIVE_UP_MS = 6 * 60 * 1000;
 const HISTORY_CHARS = 1500; // of each earlier message sent along (one very long reply mustn't break the chat)
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const MAX_RECORD_SECONDS = 120;
-// Chrome and Firefox record WebM/Opus, Safari (iPhone and Mac) MP4/AAC; the server reads all of them.
-const RECORD_TYPES = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm", "audio/ogg;codecs=opus"];
-const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 const IDLE_NEW_CHAT_MS = 30 * 60 * 1000; // opening the chat after this long idle starts a new chat
 const GREETING = {
   id: 0, // the greeting; new messages count up from 1
@@ -87,10 +85,8 @@ function ChatWidget({ events = [], onCalendarChanged, request, onSuggestionsMade
   const fileInput = useRef(null);
   const bottom = useRef(null);
   const inputRef = useRef(null);
-  const [recording, setRecording] = useState(null); // null, or seconds recorded so far
-  const recorder = useRef(null);
-  const recordTimer = useRef(null);
-  const cancelled = useRef(false);
+  const mic = useRecorder({ onTake: (blob) => sendVoice(blob), onError: (message) => addMessage("AI", message, [], true) });
+  const recording = mic.seconds; // null, or seconds recorded so far
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: "smooth" });
@@ -256,46 +252,13 @@ function ChatWidget({ events = [], onCalendarChanged, request, onSuggestionsMade
 
   // ---- Voice messages ----
 
-  async function startRecording() {
+  function startRecording() {
     if (busy || recording !== null) return;
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      addMessage("AI", "Voice messages need the microphone, which browsers only allow on a secure page. Open Steady from its https address (the one on GitHub).", [], true);
-      return;
-    }
-    let stream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch {
-      addMessage("AI", "Steady can't use your microphone. Allow it for this site in your browser's settings, then tap the microphone again.", [], true);
-      return;
-    }
-    const type = RECORD_TYPES.find((t) => MediaRecorder.isTypeSupported?.(t));
-    const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
-    const chunks = [];
-    rec.ondataavailable = (e) => {
-      if (e.data.size) chunks.push(e.data);
-    };
-    rec.onstop = () => {
-      stream.getTracks().forEach((t) => t.stop()); // the browser's "recording" light goes off
-      clearInterval(recordTimer.current);
-      setRecording(null);
-      if (!cancelled.current) sendVoice(new Blob(chunks, { type: rec.mimeType || type || "audio/webm" }));
-    };
-    recorder.current = rec;
-    cancelled.current = false;
-    rec.start();
-    const started = Date.now();
-    setRecording(0);
-    recordTimer.current = setInterval(() => {
-      const seconds = Math.floor((Date.now() - started) / 1000);
-      setRecording(seconds);
-      if (seconds >= MAX_RECORD_SECONDS) rec.stop();
-    }, 250);
+    mic.start();
   }
 
   function stopRecording(cancel = false) {
-    cancelled.current = cancel;
-    if (recorder.current?.state === "recording") recorder.current.stop();
+    mic.stop(cancel);
   }
 
   async function sendVoice(blob) {
@@ -319,14 +282,10 @@ function ChatWidget({ events = [], onCalendarChanged, request, onSuggestionsMade
     }
   }
 
-  // Closing the chat (or leaving the page) stops the microphone and drops the recording.
+  // Closing the chat stops the microphone and drops the recording (leaving the page does too, in useRecorder).
   useEffect(() => {
     if (!isOpen) stopRecording(true);
   }, [isOpen]);
-  useEffect(() => () => {
-    stopRecording(true);
-    clearInterval(recordTimer.current);
-  }, []);
 
   async function handleFile(event) {
     const file = event.target.files?.[0];

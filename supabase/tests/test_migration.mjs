@@ -80,8 +80,9 @@ const DEC3 = ["ai_feedback", "chat_conversations", "chat_messages", "focus_sessi
 const REMINDERS = process.argv.length > 10 ? ["push_subscriptions", "reminder_settings"] : [];
 const GROUPS = process.argv.length > 11 ? ["group_members", "group_sessions", "study_groups"] : [];
 const CHECKS = process.argv.length > 12 ? ["event_checks"] : [];
+const REFLECT = process.argv.length > 14 ? ["goals", "reflections"] : [];
 const planned = process.argv.length > 9
-  ? [...REMINDERS, ...GROUPS, ...CHECKS, "activity_log", "ai_suggestions", "calendar_events", "calendar_feeds", "calendar_imports", "daily_overviews",
+  ? [...REMINDERS, ...GROUPS, ...CHECKS, ...REFLECT, "activity_log", "ai_suggestions", "calendar_events", "calendar_feeds", "calendar_imports", "daily_overviews",
      "journals", "tasks", "users", ...DEC3].sort().join(", ")
   : process.argv.length > 8  // the seventh migration adds calendar_imports
   ? "activity_log, ai_suggestions, calendar_events, calendar_feeds, calendar_imports, daily_overviews, journals, tasks, users"
@@ -670,6 +671,73 @@ if (process.argv.length > 12) {
     check("and keeps the focus time, without the event", (await as(db, E, `select event_id, minutes from public.focus_sessions`)).rows
       .some((r) => r.event_id === null && r.minutes === 25));
   }
+}
+
+// Reflections and goals (thirteenth migration).
+if (process.argv.length > 14) {
+  const R = "aaaaaaaa-0000-0000-0000-000000000001", S = "aaaaaaaa-0000-0000-0000-000000000002";
+  await db.exec(`set role supabase_auth_admin`);
+  await db.exec(`insert into auth.users (id, email) values ('${R}', 'r@example.com'), ('${S}', 's@example.com')`);
+  await db.exec(`reset role`);
+  const task = (await as(db, R, `insert into public.tasks (name, date, status) values ('Read chapter 4', '2026-12-24', 'COMPLETED')
+    returning task_id`)).rows[0].task_id;
+  const event = (await as(db, R, `insert into public.calendar_events (name, start_date, start_time, end_date, end_time, recurrence_rule)
+    values ('Cook lunch', '2026-12-01', '12:30', '2026-12-01', '13:00', 'FREQ=WEEKLY;BYDAY=TH') returning event_id`)).rows[0].event_id;
+  const reflect = (user, cols, values, params = []) =>
+    as(db, user, `insert into public.reflections (${cols}) values (${values}) returning *`, params);
+
+  const r1 = (await reflect(R, "date, name, task_id, enjoyed, learned, future", "'2026-12-24', 'Read chapter 4', $1, 'The story', 'Plot twists', 'Better essays'", [task])).rows[0];
+  check("a finished task can have a reflection", r1?.user_id === R && r1.enjoyed === "The story" && String(r1.task_id) === String(task));
+  await reflect(R, "date, name, event_id, enjoyed", "'2026-12-24', 'Cook lunch', $1, 'Trying a new recipe'", [event]);
+  check("so can an event, on one day", (await as(db, R, `select count(*)::int as n from public.reflections where event_id is not null`)).rows[0].n === 1);
+  check("one answer is enough, but not none", await fails(reflect(R, "date, name", "'2026-12-24', 'Nothing'")));
+  check("a task or an event, not both", await fails(reflect(R, "date, name, task_id, event_id, enjoyed", "'2026-12-24', 'Both', $1, $2, 'x'", [task, event])));
+  check("answers have a length limit", await fails(reflect(R, "date, name, enjoyed", "'2026-12-24', 'Long', repeat('a', 2001)")));
+  check("reflections are private", (await as(db, S, `select * from public.reflections`)).rows.length === 0);
+  check("no reflections on someone else's task", await fails(reflect(S, "date, name, task_id, enjoyed", "'2026-12-24', 'Mine?', $1, 'x'", [task])));
+  check("no reflections in someone else's name", await fails(reflect(S, "user_id, date, name, enjoyed", `'${R}', '2026-12-24', 'Sneaky', 'x'`)));
+  check("another user can't change or delete one", (await as(db, S, `update public.reflections set enjoyed = 'x'`)).affectedRows === 0
+    && (await as(db, S, `delete from public.reflections`)).affectedRows === 0);
+  const before = r1.updated_at;
+  await as(db, R, `update public.reflections set learned = 'Foreshadowing' where reflection_id = $1`, [r1.reflection_id]);
+  const edited = (await as(db, R, `select learned, updated_at from public.reflections where reflection_id = $1`, [r1.reflection_id])).rows[0];
+  check("the owner can edit one (and updated_at moves)", edited.learned === "Foreshadowing" && edited.updated_at >= before);
+  await as(db, R, `delete from public.tasks where task_id = $1`, [task]);
+  await as(db, R, `delete from public.calendar_events where event_id = $1`, [event]);
+  const kept = (await as(db, R, `select name, task_id, event_id from public.reflections order by name`)).rows;
+  check("deleting the task or event keeps what was written", kept.length === 2 && kept.every((k) => k.task_id === null && k.event_id === null)
+    && kept.map((k) => k.name).join() === "Cook lunch,Read chapter 4");
+
+  const goal = (horizon, starts, text, user = R) => as(db, user,
+    `insert into public.goals (horizon, starts_on, goal) values ($1, $2, $3) returning *`, [horizon, starts, text]);
+  await goal("WEEK", "2026-12-21", "Finish two internship applications");
+  await goal("MONTH", "2026-12-01", "Rest and read three books");
+  await goal("YEAR", "2026-01-01", "Get an internship for the summer");
+  await goal("FIFTEEN_YEARS", "2026-12-25", "Lead a team building tools that help students");
+  check("a goal for the week, month, year and 15 years", (await as(db, R, `select count(*)::int as n from public.goals`)).rows[0].n === 4);
+  check("a week's goal starts on a Monday", await fails(goal("WEEK", "2026-12-22", "Tuesday?")));
+  check("a month's goal starts on the 1st", await fails(goal("MONTH", "2026-12-02", "Second?")));
+  check("a year's goal starts on Jan 1", await fails(goal("YEAR", "2026-02-01", "February?")));
+  check("one goal per week", await fails(goal("WEEK", "2026-12-21", "Again")));
+  check("no other horizons", await fails(goal("DECADE", "2026-12-25", "Ten years")));
+  check("a goal can't be empty", await fails(goal("WEEK", "2026-12-28", "")));
+  await goal("WEEK", "2026-12-28", "Plan January");
+  check("each week has its own goal (past ones stay)", (await as(db, R, `select count(*)::int as n from public.goals where horizon = 'WEEK'`)).rows[0].n === 2);
+  check("the owner can update a goal", (await as(db, R, `update public.goals set goal = 'Finish three applications'
+    where horizon = 'WEEK' and starts_on = '2026-12-21'`)).affectedRows === 1);
+  check("goals are private", (await as(db, S, `select * from public.goals`)).rows.length === 0);
+  check("another user can't change or delete them", (await as(db, S, `update public.goals set goal = 'x'`)).affectedRows === 0
+    && (await as(db, S, `delete from public.goals`)).affectedRows === 0);
+  check("no goals in someone else's name", await fails(as(db, S,
+    `insert into public.goals (user_id, horizon, starts_on, goal) values ('${R}', 'WEEK', '2027-01-04', 'x')`)));
+  check("the same week can be someone else's goal too", !(await fails(goal("WEEK", "2026-12-21", "My own week", S))));
+  check("signed-out visitors can't read either", await fails(db.query(`set role anon; select * from public.goals`)).then(async (r) => {
+    await db.exec(`reset role`);
+    return r && await fails(db.query(`set role anon; select * from public.reflections`)).then(async (q) => { await db.exec(`reset role`); return q; });
+  }));
+  await as(db, R, `select public.delete_my_account()`);
+  check("deleting the account deletes its goals and reflections", (await db.query(`select
+    (select count(*) from public.goals where user_id = '${R}') + (select count(*) from public.reflections where user_id = '${R}') as n`)).rows[0].n == 0);
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nAll checks passed");

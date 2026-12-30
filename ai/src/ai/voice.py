@@ -1,7 +1,8 @@
 """Voice messages: speech to text with Whisper (faster-whisper), on the AI server itself.
 
 The chat's microphone button records a short message in the browser and sends it to POST /transcribe; the text
-comes back into the message box, where the user can fix it before sending. The audio never leaves Steady's own
+comes back into the message box, where the user can fix it before sending. The journal's Speak button does the same
+for entries, in 2-minute pieces for long ones; the words go into the entry, to check before saving. The audio never leaves Steady's own
 server (no Google or Apple speech service), and it isn't stored: it's read in memory and dropped.
 
 Settings (environment variables):

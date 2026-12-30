@@ -5,7 +5,11 @@ export function fakeSupabase(page, tables, { user, profile, rpc = {} }) {
   const ids = {};
   const idCol = { chat_conversations: "conversation_id", chat_messages: "message_id", ai_suggestions: "suggestion_id",
     calendar_events: "event_id", tasks: "task_id", journals: "journal_id", weekly_goals: "goal_id", ai_feedback: "feedback_id",
-    focus_sessions: "session_id", calendar_imports: "import_id", study_groups: "group_id", group_sessions: "session_id" };
+    focus_sessions: "session_id", calendar_imports: "import_id", study_groups: "group_id", group_sessions: "session_id",
+    reflections: "reflection_id", goals: "goal_id" };
+  // Tables from the newest migration: a test that doesn't list them gets the API's "no such table" (404), like the live
+  // site before the migration is applied.
+  const NEWER = ["reflections", "goals"];
   const log = [];
   const match = (row, col, cond) => {
     const [op, ...rest] = cond.split("."); const val = rest.join(".");
@@ -34,6 +38,9 @@ export function fakeSupabase(page, tables, { user, profile, rpc = {} }) {
       const args = JSON.parse(req.postData() || "{}");
       (tables.__rpcArgs = tables.__rpcArgs || []).push([table, args]);
       try { return json(rpc[table](args, tables) ?? null); } catch (e) { return json({ code: "P0001", message: e.message, details: null, hint: null }, 400); }
+    }
+    if (NEWER.includes(table) && !(table in tables)) {
+      return json({ code: "PGRST205", message: `Could not find the table 'public.${table}' in the schema cache`, details: null, hint: null }, 404);
     }
     if (table === "users") { const one = (req.headers()["accept"] || "").includes("vnd.pgrst.object"); return json(one ? profile : [profile]); }
     tables[table] = tables[table] || [];

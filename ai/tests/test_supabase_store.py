@@ -63,6 +63,8 @@ class FakeSupabase:
         self.requests.append(request)
         assert request.headers["authorization"] == f"Bearer {TOKEN}"
         table = request.url.path.rsplit("/", 1)[-1]
+        if table not in self.tables:  # like the real API before a table's migration is applied
+            return httpx.Response(404, json={"code": "PGRST205", "message": f"Could not find the table 'public.{table}'"})
         if request.method == "POST":
             body = json.loads(request.content)
             conflict = request.url.params.get("on_conflict")
@@ -74,7 +76,7 @@ class FakeSupabase:
             return httpx.Response(201, json=[row])
         rows = self.tables[table]
         for column, condition in request.url.params.multi_items():
-            if column in ("select", "order"):
+            if column in ("select", "order", "limit"):
                 continue
             op, value = condition.split(".", 1)
             rows = [r for r in rows if self.matches(r.get(column), op, value)]
@@ -269,3 +271,27 @@ def test_claiming_a_suggestion_works_once(fake):
     assert s.claim(sid, "PENDING", "ACCEPTED") is False  # the second request finds it already ACCEPTED
     patch = [r for r in fake.requests if r.method == "PATCH"][-1]
     assert ("status", "eq.PENDING") in patch.url.params.multi_items()
+
+
+def test_reflections_and_goals_are_read_with_the_users_token(fake):
+    fake.tables["reflections"] = [
+        {"reflection_id": 1, "user_id": "user-1", "date": "2026-10-04", "name": "Gym", "enjoyed": "The music", "learned": "", "future": ""},
+        {"reflection_id": 2, "user_id": "user-1", "date": "2026-10-01", "name": "Too early", "enjoyed": "x", "learned": "", "future": ""}]
+    fake.tables["goals"] = [{"goal_id": 1, "user_id": "user-1", "horizon": "WEEK", "starts_on": "2026-10-05", "goal": "Run twice"}]
+    s = store(fake)
+    assert [r["name"] for r in s.reflections("user-1", date(2026, 10, 4), date(2026, 10, 5))] == ["Gym"]
+    assert s.goals("user-1")[0]["goal"] == "Run twice"
+    assert fake.requests[-1].url.params.get("order") == "starts_on.desc"
+
+
+def test_before_the_migration_there_are_no_reflections_or_goals(fake):
+    s = store(fake)  # the fake has neither table: the API answers 404
+    assert s.reflections("user-1", date(2026, 10, 4), date(2026, 10, 5)) == [] and s.goals("user-1") == []
+
+
+def test_other_errors_still_count(fake):
+    def broken(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"message": "down"})
+    s = SupabaseStore("https://example.supabase.co", "anon-key", TOKEN, transport=httpx.MockTransport(broken))
+    with pytest.raises(httpx.HTTPStatusError):
+        s.goals("user-1")

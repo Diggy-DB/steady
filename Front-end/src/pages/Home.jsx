@@ -10,6 +10,7 @@ import { AddEventDialog, EventDialog, JournalView, TaskList, Timeline, eventStat
 import ChatWidget from "../components/ChatWidget";
 import FocusTimer from "../components/FocusTimer";
 import PlanWeek from "../components/home/PlanWeek";
+import { GoalStrip } from "../components/Goals";
 import { ai } from "../lib/ai";
 import { dateString, loadEventFocus, loadFocusTotals } from "../lib/data";
 import { suggestionDay } from "../lib/suggestions";
@@ -19,7 +20,7 @@ const SHOWN = 6; // suggestions listed before "Show all"
 
 function Home({
   profile, data, error, shown, onChangeMonth, suggestions, onSuggestionsChanged, reload, overview, overviewBusy, overviewError,
-  onRefreshOverview, profileBanner, onDismissBanner, handlers,
+  onRefreshOverview, profileBanner, onDismissBanner, goals, onOpenGoals, handlers,
 }) {
   const now = new Date();
   const today = dateString(now.getFullYear(), now.getMonth(), now.getDate());
@@ -44,7 +45,7 @@ function Home({
   useEffect(() => {
     loadEventFocus(eventIds ? eventIds.split(",").map(Number) : []).then(setFocusedEvents).catch(() => setFocusedEvents({}));
   }, [eventIds, focusSaves]);
-  const taskHandlers = { ...handlers, focused, focusedEvents };
+  const taskHandlers = { ...handlers, focused, focusedEvents, reflections: data.reflections, goals };
   const planned = () => {
     onSuggestionsChanged();
     reload();
@@ -118,6 +119,7 @@ function Home({
       <button type="button" className="btn surface" onClick={onDismissBanner}>Later</button>
     </Box>
   );
+  const goalStrip = <GoalStrip rows={goals} today={today} onOpen={onOpenGoals} className="slam slam-1" />;
 
   // ---- Phone ----
   if (phone) {
@@ -132,6 +134,7 @@ function Home({
         <Marquee size="small" className="thin" items={overviewMarquee(overview)} />
         {error && <Alert>{error}</Alert>}
         {banner}
+        {goalStrip}
         <OverviewHero compact firstName={profile?.first_name} overview={overview} error={overviewError} busy={overviewBusy}
           onRefresh={onRefreshOverview} onAsk={ask} />
         {calendar}
@@ -165,6 +168,7 @@ function Home({
       {overview && tiles && <Marquee items={overviewMarquee(overview)} className="slam slam-1" />}
       {error && <Alert action={<button type="button" className="btn small surface" onClick={reload}>Try again</button>}>{error}</Alert>}
       {banner}
+      {goalStrip}
 
       <div className="top-row">
         <OverviewHero firstName={profile?.first_name} overview={overview} error={overviewError} busy={overviewBusy}

@@ -114,6 +114,14 @@
 .journal-card .card-body { background: var(--yellow); color: var(--on); }
 .journal-card .note { color: var(--on); }
 .journal-card textarea.inp { background: var(--surface); }
+.journal-card .hint { color: var(--on); }
+.journal-start { display: flex; flex-wrap: wrap; gap: 10px; }
+/* Speak instead of typing (Dictation.jsx); the red Stop and blinking dot are the chat microphone's (chat.css) */
+.dictation { display: flex; flex-direction: column; gap: 8px; }
+.dictation-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.dictation-status { display: inline-flex; align-items: center; gap: 8px; font-family: var(--mono); font-weight: 700; font-size: 14px; }
+.dictation .hint { margin: 0; }
+
 .empty { font-weight: 700; color: var(--ink2); }
 
 /* ---- Phone ---- */
